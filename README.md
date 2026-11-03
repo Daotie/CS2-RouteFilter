@@ -263,3 +263,7 @@ References to Cities: Skylines II and related products are used solely to identi
 ![Per-asset filtering](assets/showcase/2.1.2/P2.png)
 ![Restriction map](assets/showcase/2.1.2/P4.png)
 ![Batch application, copy/paste and presets](assets/showcase/2.1.2/P5.png)
+
+## Thank you
+
+Thank you for using RouteFilter and sharing your feedback. If you enjoy this mod, you can also check out [CityPress on Paradox Mods](https://mods.paradoxplaza.com/mods/166126/Windows), my city-newspaper mod for Cities: Skylines II, with in-game reading, archives and editable Word export. Explore [my other mods](https://mods.paradoxplaza.com/authors/Firetomcat302/cities_skylines_2).

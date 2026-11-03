@@ -263,3 +263,7 @@ RouteFilter 与 Colossal Order 或 Paradox Interactive 不存在隶属、赞助�
 ![逐资产筛选](assets/showcase/2.1.2/P2.png)
 ![限行地图](assets/showcase/2.1.2/P4.png)
 ![批量应用、复制粘贴与预设](assets/showcase/2.1.2/P5.png)
+
+## 感谢
+
+感谢你使用 RouteFilter，也感谢每一位提出建议、反馈问题和参与测试的玩家。如果你喜欢这个 Mod，也可以看看我的 [CityPress 城市日报](https://mods.paradoxplaza.com/mods/166126/Windows)：将《都市：天际线 II》的城市变化编辑成报纸，支持游戏内阅读、往期归档和可编辑 Word 导出。更多作品见[我的模组主页](https://mods.paradoxplaza.com/authors/Firetomcat302/cities_skylines_2)。

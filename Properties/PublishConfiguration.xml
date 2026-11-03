@@ -140,7 +140,17 @@ RouteFilter 在开发中使用了 AI 辅助。核心代码由作者人工审查�
 *   **GitHub 仓库：**  
     [https://github.com/Daotie/CS2-RouteFilter](https://github.com/Daotie/CS2-RouteFilter)
 
-一般问题和非正式反馈可以直接在 Paradox Forum 或 Discord 中交流；对于需要持续跟踪、复现和修复的问题，建议使用 GitHub Issues。</LongDescription>
+一般问题和非正式反馈可以直接在 Paradox Forum 或 Discord 中交流；对于需要持续跟踪、复现和修复的问题，建议使用 GitHub Issues。
+
+## Thank you
+
+Thank you for using RouteFilter and sharing your feedback. If you enjoy this mod, you can also check out [CityPress on Paradox Mods](https://mods.paradoxplaza.com/mods/166126/Windows), my city-newspaper mod for Cities: Skylines II, with in-game reading, archives and editable Word export. Explore [my other mods](https://mods.paradoxplaza.com/authors/Firetomcat302/cities_skylines_2).
+
+
+## 感谢
+
+感谢你使用 RouteFilter，也感谢每一位提出建议、反馈问题和参与测试的玩家。如果你喜欢这个 Mod，也可以看看我的 [CityPress 城市日报](https://mods.paradoxplaza.com/mods/166126/Windows)：将《都市：天际线 II》的城市变化编辑成报纸，支持游戏内阅读、往期归档和可编辑 Word 导出。更多作品见[我的模组主页](https://mods.paradoxplaza.com/authors/Firetomcat302/cities_skylines_2)。
+</LongDescription>
   <Thumbnail Value="Thumbnail.png" />
   <Screenshot Value="../assets/showcase/2.1.2/P1.png" />
   <Screenshot Value="../assets/showcase/2.1.2/P2.png" />
