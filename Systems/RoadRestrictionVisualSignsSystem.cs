@@ -290,14 +290,28 @@ public sealed partial class RoadRestrictionVisualSignsSystem : GameSystemBase
         if (!EntityManager.Exists(target) || EntityManager.HasComponent<Deleted>(target) ||
             !EntityManager.TryGetBuffer(target, true, out DynamicBuffer<RestrictedVehicleAssetV1> saved) || saved.Length == 0)
         { RemoveTarget(target); return; }
+        var hasRoadRestriction = false;
+        for (var i = 0; i < saved.Length; i++)
+            if (saved[i].m_Prefab != Entity.Null && EntityManager.HasComponent<CarData>(saved[i].m_Prefab))
+            { hasRoadRestriction = true; break; }
+        if (!hasRoadRestriction) { RemoveTarget(target); return; }
         var meanings = Meanings(target);
         m_TargetProfiles.Remove(target); m_TargetFallback.Remove(target);
-        var entries = m_Index.GetAppliedRoadEntries(target);
+        var laneEntries = m_Index.GetAppliedRoadEntries(target);
+        var entries = laneEntries
+            .GroupBy(entry => entry.Identity.WholeApproach())
+            .Where(approach => approach.All(entry => entry.Enabled))
+            .Select(approach =>
+            {
+                var entry = new LogicalEntryGroup { Identity = approach.Key, Connection = approach.First().Connection };
+                foreach (var lane in approach) entry.Gates.AddRange(lane.Gates);
+                return entry;
+            }).ToList();
         // Selection/Updated may precede native lane readiness. Keep the last good
         // physical assembly until the replacement has a usable geometry source.
-        if (m_Markers.ContainsKey(target) && (entries.Count == 0 || entries.Any(entry => entry.Enabled &&
+        if (m_Markers.ContainsKey(target) && (laneEntries.Count == 0 || entries.Any(entry =>
             !m_Index.TryGetApproachFrame(entry, true, out _, out _, out _, out _))))
-        { Mod.Log.Info($"[RouteFilter.RoadSigns] retained previous assembly; target={target} entries={entries.Count} geometry pending"); return; }
+            return;
         RemoveTarget(target);
         var restricted = 0; var pairs = 0; var skipped = 0;
         var reasons = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -308,7 +322,8 @@ public sealed partial class RoadRestrictionVisualSignsSystem : GameSystemBase
         {
             skipped += markerCount;
             reasons.TryGetValue(reason, out var count); reasons[reason] = count + markerCount;
-            Mod.Log.Info($"[RouteFilter.RoadSigns] target={target} SkipReason={reason} {detail}");
+            if (Mod.Settings?.VerboseDiagnostics == true)
+                Mod.Log.Info($"[RouteFilter.RoadSigns] target={target} SkipReason={reason} {detail}");
         }
         var ordinal = 0;
         foreach (var entry in entries)
@@ -365,13 +380,19 @@ public sealed partial class RoadRestrictionVisualSignsSystem : GameSystemBase
                     var repeat = CreateMarker(target, oppositeAnchor, prefab, opposite, rotation, entry.Connection,ordinal); markers.Add(repeat);
                     CreateAssembly(target,repeat,prefab,opposite,rotation,legends,profile,firstPlate-lift+m_Height);
                 }
-                var gate = entry.Gates[0];
-                Mod.Log.Info($"[RouteFilter.RoadSigns] target={target} connection={entry.Connection} EntryLane={gate.m_EntryLane} NextLane={gate.m_NextLane} LEFT={first} RIGHT={second} Rotation={rotation.value} Scale=1 edgeMargins={leftMargin}/{rightMargin} laneBounds={low}/{high} prefab={prefab.Name}");
+                if (Mod.Settings?.VerboseDiagnostics == true)
+                {
+                    var gate = entry.Gates[0];
+                    Mod.Log.Info($"[RouteFilter.RoadSigns] target={target} connection={entry.Connection} EntryLane={gate.m_EntryLane} NextLane={gate.m_NextLane} LEFT={first} RIGHT={second} Rotation={rotation.value} Scale=1 edgeMargins={leftMargin}/{rightMargin} laneBounds={low}/{high} prefab={prefab.Name}");
+                }
             }
             catch (Exception error) { Skip("ENTITY_CREATION_FAILED", $"connection={entry.Connection} error={error}", 2 - (markers.Count - before)); }
         }
-        var emptyReason = entries.Count != 0 ? string.Empty : ExplainEmptyTarget(target);
-        Mod.Log.Info($"[RouteFilter.RoadSigns] Target={target} LogicalEntries={entries.Count} RestrictedEntries={restricted} ResolvedSignPrefab={prefab?.Name ?? "NONE"} ResolvedPrefabEntity={prefab?.Entity.ToString() ?? "NONE"} PlacementPairs={pairs} CreatedMarkers={markers.Count} SkippedMarkers={skipped} SkipReasons={string.Join(",", reasons.Select(r => r.Key + "=" + r.Value))}{emptyReason} phase=Modification4");
+        if (Mod.Settings?.VerboseDiagnostics == true)
+        {
+            var emptyReason = entries.Count != 0 ? string.Empty : ExplainEmptyTarget(target);
+            Mod.Log.Info($"[RouteFilter.RoadSigns] Target={target} LogicalEntries={entries.Count} RestrictedEntries={restricted} ResolvedSignPrefab={prefab?.Name ?? "NONE"} ResolvedPrefabEntity={prefab?.Entity.ToString() ?? "NONE"} PlacementPairs={pairs} CreatedMarkers={markers.Count} SkippedMarkers={skipped} SkipReasons={string.Join(",", reasons.Select(r => r.Key + "=" + r.Value))}{emptyReason} phase=Modification4");
+        }
     }
 
     private void GetSignMargins(LogicalEntryGroup entry, float3 center, float3 travel, float low, float high,
@@ -476,13 +497,16 @@ public sealed partial class RoadRestrictionVisualSignsSystem : GameSystemBase
     private void CheckInitializedMarkers()
     {
         if (m_RenderChecks.Count == 0) return;
-        foreach (var entity in m_RenderChecks)
+        if (Mod.Settings?.VerboseDiagnostics == true)
         {
-            if (!EntityManager.Exists(entity) || EntityManager.HasComponent<Deleted>(entity)) continue;
-            var owner = EntityManager.GetComponentData<RoadRestrictionSignOwner>(entity);
-            var culling = EntityManager.GetComponentData<CullingInfo>(entity);
-            var batches = EntityManager.GetBuffer<MeshBatch>(entity, true);
-            Mod.Log.Info($"[RouteFilter.RoadSigns] renderInitialization Target={owner.Target} marker={entity} CullingRadius={culling.m_Radius} CullingBounds={culling.m_Bounds.min}/{culling.m_Bounds.max} CullingIndex={culling.m_CullingIndex} CullingMask={culling.m_Mask} PassedCulling={culling.m_PassedCulling} MinLod={culling.m_MinLod} Marker={EntityManager.HasComponent<Game.Objects.Marker>(entity)} Overridden={EntityManager.HasComponent<Overridden>(entity)} Owner={EntityManager.GetComponentData<Owner>(entity).m_Owner} NetObject={EntityManager.HasComponent<Game.Objects.NetObject>(entity)} MeshBatches={batches.Length} visibility=REQUIRES_GAME_CHECK");
+            foreach (var entity in m_RenderChecks)
+            {
+                if (!EntityManager.Exists(entity) || EntityManager.HasComponent<Deleted>(entity)) continue;
+                var owner = EntityManager.GetComponentData<RoadRestrictionSignOwner>(entity);
+                var culling = EntityManager.GetComponentData<CullingInfo>(entity);
+                var batches = EntityManager.GetBuffer<MeshBatch>(entity, true);
+                Mod.Log.Info($"[RouteFilter.RoadSigns] renderInitialization Target={owner.Target} marker={entity} CullingRadius={culling.m_Radius} CullingBounds={culling.m_Bounds.min}/{culling.m_Bounds.max} CullingIndex={culling.m_CullingIndex} CullingMask={culling.m_Mask} PassedCulling={culling.m_PassedCulling} MinLod={culling.m_MinLod} Marker={EntityManager.HasComponent<Game.Objects.Marker>(entity)} Overridden={EntityManager.HasComponent<Overridden>(entity)} Owner={EntityManager.GetComponentData<Owner>(entity).m_Owner} NetObject={EntityManager.HasComponent<Game.Objects.NetObject>(entity)} MeshBatches={batches.Length} visibility=REQUIRES_GAME_CHECK");
+            }
         }
         m_RenderChecks.Clear();
     }

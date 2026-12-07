@@ -19,6 +19,7 @@ internal sealed class LogicalEntryGroup
 {
     internal RestrictionEntryIdentity Identity;
     internal Entity Connection;
+    internal Entity Lane;
     internal readonly List<DirectedEntryGate> Gates = new();
     internal bool Enabled = true;
     internal bool CustomSupported = true;
@@ -42,6 +43,12 @@ public sealed partial class RestrictionIndexSystem
         lanes = m_Current.DirectionLanesFor(target); return true;
     }
 
+    internal bool HasLaneSelection(Entity target)
+    {
+        var entries = World.GetOrCreateSystemManaged<RestrictionPersistenceSystem>().GetDirectionIntent(target);
+        return System.Array.Exists(entries ?? System.Array.Empty<RestrictionEntryIdentity>(), entry => entry.HasLane);
+    }
+
     internal IReadOnlyList<LogicalEntryGroup> GetEditorEntries(Entity target, bool force)
     {
         if (target == Entity.Null || !EntityManager.Exists(target)) return System.Array.Empty<LogicalEntryGroup>();
@@ -59,7 +66,8 @@ public sealed partial class RestrictionIndexSystem
         return m_EditorTopology.EntryGroups.TryGetValue(target, out var groups) ? groups : System.Array.Empty<LogicalEntryGroup>();
     }
 
-    private void BuildLogicalEntries(RestrictionTopology topology, Entity target)
+    private void BuildLogicalEntries(RestrictionTopology topology, Entity target, bool splitLanes = true,
+        HashSet<RestrictionEntryIdentity> sharedApproaches = null)
     {
         if (!topology.EntryGroups.TryGetValue(target, out var groups)) topology.EntryGroups[target] = groups = new();
         groups.Clear();
@@ -69,41 +77,71 @@ public sealed partial class RestrictionIndexSystem
         foreach (var gate in topology.GatesForTarget(target))
         {
             if (!TryDescribeEntry(gate, out var identity, out var connection)) { supported = false; reason = "EntryIdentityUnresolved"; continue; }
+            var lane = gate.m_TargetEndpoint == RestrictionEndpoint.None ? gate.m_EntryLane : gate.m_NextLane;
+            if (gate.m_TargetEndpoint == RestrictionEndpoint.None && EntityManager.HasComponent<MasterLane>(lane)) continue;
+            if (splitLanes && sharedApproaches?.Contains(identity) != true)
+            {
+                if (!EntityManager.TryGetComponent(lane, out Curve laneCurve))
+                { supported = false; reason = "LaneGeometryMissing"; continue; }
+                var point = MathUtils.Position(laneCurve.m_Bezier, .5f);
+                identity.HasLane = true;
+                identity.LaneMidpoint = RestrictionAnchor.Quantize(point.x, point.y, point.z);
+            }
             if (!byIdentity.TryGetValue(identity, out var group))
-            { group = new LogicalEntryGroup { Identity = identity, Connection = connection }; groups.Add(group); byIdentity.Add(identity, group); }
+            { group = new LogicalEntryGroup { Identity = identity, Connection = connection, Lane = identity.HasLane ? lane : Entity.Null }; groups.Add(group); byIdentity.Add(identity, group); }
+            else if (identity.HasLane && group.Lane != lane) { supported = false; reason = "LaneIdentityCollision"; }
             else if (group.Connection != connection) { supported = false; reason = "EntryIdentityCollision"; }
             group.Gates.Add(gate);
         }
+        if (splitLanes && groups.Count > RouteFilterSaveData.MaxEntryCount)
+        { BuildLogicalEntries(topology, target, false); return; }
         supported &= groups.Count > 0 && groups.Count <= RouteFilterSaveData.MaxEntryCount;
         if (groups.Count == 0 || groups.Count > RouteFilterSaveData.MaxEntryCount) reason = "EmptyOrOversizedEntrySet";
         // If two approaches share a native graph edge, excluding that edge cannot faithfully
         // express one approach enabled and the other disabled. Never guess or over-delete.
         var graphOwners = new Dictionary<Entity, LogicalEntryGroup>();
+        var newlyShared = false;
         foreach (var group in groups)
             foreach (var gate in group.Gates)
             {
                 var graphLane = NativeGraphLane(gate.m_NextLane);
-                if (graphOwners.TryGetValue(graphLane, out var owner) && owner != group) { supported = false; reason = "SharedNativeGraphEdge"; }
+                if (graphOwners.TryGetValue(graphLane, out var owner) && owner != group)
+                {
+                    // Lanes sharing a native edge cannot be switched independently. Within
+                    // the same approach the legacy control can still represent them exactly.
+                    if (splitLanes && owner.Identity.WholeApproach().Equals(group.Identity.WholeApproach()))
+                    {
+                        sharedApproaches ??= new HashSet<RestrictionEntryIdentity>();
+                        newlyShared |= sharedApproaches.Add(group.Identity.WholeApproach());
+                    }
+                    else { supported = false; reason = "SharedNativeGraphEdge"; }
+                }
                 else graphOwners[graphLane] = group;
                 if (EntityManager.TryGetComponent(gate.m_NextLane, out CarLane car) &&
                     (car.m_Flags & CarLaneFlags.Twoway) != 0) { supported = false; reason = "BidirectionalNativeGraphEdge"; }
                 if (graphLane != gate.m_NextLane && EntityManager.TryGetComponent(graphLane, out CarLane masterCar) &&
                     (masterCar.m_Flags & CarLaneFlags.Twoway) != 0) { supported = false; reason = "BidirectionalMasterGraphEdge"; }
             }
+        if (newlyShared) { BuildLogicalEntries(topology, target, true, sharedApproaches); return; }
         var entries = World.GetOrCreateSystemManaged<RestrictionPersistenceSystem>().GetDirectionIntent(target);
-        if (entries != null)
-            foreach (var identity in entries) if (!byIdentity.ContainsKey(identity)) { supported = false; reason = "PersistedEntryMissing"; }
         var enabled = entries == null ? null : new HashSet<RestrictionEntryIdentity>(entries);
+        var hasLaneSelection = System.Array.Exists(entries ?? System.Array.Empty<RestrictionEntryIdentity>(), entry => entry.HasLane);
+        if (entries != null)
+            foreach (var identity in entries)
+                if (identity.HasLane ? !byIdentity.ContainsKey(identity) : !groups.Exists(group => group.Identity.MatchesSelection(identity)))
+                { supported = false; reason = "PersistedEntryMissing"; }
         foreach (var group in groups)
         {
             group.CustomSupported = supported;
-            group.Enabled = !supported || enabled == null || enabled.Contains(group.Identity);
+            group.Enabled = supported ? enabled == null || enabled.Contains(group.Identity) || enabled.Contains(group.Identity.WholeApproach())
+                : !hasLaneSelection;
             foreach (var gate in group.Gates)
                 if (group.Enabled) topology.DirectionLanesFor(target).Add(gate.m_NextLane);
                 else topology.DisabledGatesFor(target).Add(gate);
         }
         if (entries != null && !supported && m_DirectionWarnings.Add(target))
-            Mod.Log.Warn($"[RouteFilter.Directions] target={target} reason={reason}: custom mapping unavailable, retaining all-entry behavior");
+            Mod.Log.Warn($"[RouteFilter.Directions] target={target} reason={reason}: " +
+                (hasLaneSelection ? "lane restriction paused until selection can be mapped" : "custom mapping unavailable, retaining all-entry behavior"));
         else if (supported) m_DirectionWarnings.Remove(target);
     }
 
@@ -206,6 +244,9 @@ public sealed partial class RestrictionIndexSystem
         if (target == Entity.Null || !EntityManager.Exists(target) || EntityManager.HasComponent<Deleted>(target) ||
             !EntityManager.TryGetBuffer(target, true, out DynamicBuffer<RestrictedVehicleAssetV1> assets))
             return System.Array.Empty<LogicalEntryGroup>();
+        if (!Mod.RestrictionsDirty && m_Current.ActiveTargets.Contains(target) &&
+            m_Current.EntryGroups.TryGetValue(target, out var cached))
+            return cached;
         var road = false;
         foreach (var asset in assets) road |= EntityManager.HasComponent<CarData>(asset.m_Prefab);
         if (!road) return System.Array.Empty<LogicalEntryGroup>();

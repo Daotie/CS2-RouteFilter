@@ -131,7 +131,7 @@ public sealed class RouteFilterSaveData
     /// Bumped whenever the on-disk body changes. A payload whose schema is newer than this is
     /// preserved byte for byte and never reinterpreted.
     /// </summary>
-    public const ushort SchemaVersion = 5;
+    public const ushort SchemaVersion = 6;
     public const int MaxEntryCount = 64;
 
     /// <summary>Older schemas this build can still read and migrate.</summary>
@@ -204,8 +204,9 @@ public sealed class SaveDecodeResult
 ///   int     lengthCentimetres  segment length (segments only)
 ///   int     prefabCount
 ///   int     prefabIndex        x prefabCount         (indices into the name table)
-///   int     entryCount         -1 all, 0 none, 1..64 explicit identities (schema 5)
+///   int     entryCount         -1 all, 0 none, 1..64 explicit identities (schema 5+)
 ///   entry   connection/endpoints/midpoint/road prefab x entryCount
+///   int     hasLane            schema 6+, 0 whole approach, 1 lane midpoint follows
 /// uint    checksum             schema 4+, CRC32 of all preceding body bytes
 /// </code>
 ///
@@ -232,16 +233,20 @@ public static class RouteFilterSaveCodec
         foreach (var record in data.Restrictions)
             if ((record.PrefabIndices?.Length ?? 0) > RouteFilterSaveData.MaxPrefabsPerRestriction)
                 throw new ArgumentException("Target prefab count exceeds save limits");
+        ushort schema = 5; // Keep older releases able to load saves with whole-approach settings only.
         foreach (var record in data.Restrictions)
         {
             if ((record.EnabledEntries?.Length ?? 0) > RouteFilterSaveData.MaxEntryCount)
                 throw new ArgumentException("Target entry count exceeds save limits");
             if (record.EnabledEntries != null)
                 foreach (var entry in record.EnabledEntries)
+                {
                     if (!entry.IsValid) throw new ArgumentException("Invalid persistent entry identity");
+                    if (entry.HasLane) schema = RouteFilterSaveData.SchemaVersion;
+                }
         }
         var body = new RestrictionByteSink();
-        EncodeBody(data, body);
+        EncodeBody(data, body, schema);
         var bytes = body.ToArray();
         sink.WriteBytes(bytes);
         sink.WriteUInt(Checksum(bytes));
@@ -260,11 +265,11 @@ public static class RouteFilterSaveCodec
         return ~crc;
     }
 
-    private static void EncodeBody(RouteFilterSaveData data, IRestrictionSaveSink sink)
+    private static void EncodeBody(RouteFilterSaveData data, IRestrictionSaveSink sink, ushort schema)
     {
         if (data == null) throw new ArgumentNullException(nameof(data));
         sink.WriteUInt(RouteFilterSaveData.Magic);
-        sink.WriteUShort(RouteFilterSaveData.SchemaVersion);
+        sink.WriteUShort(schema);
         sink.WriteUShort(0);
 
         sink.WriteInt(data.PrefabNames.Count);
@@ -298,6 +303,11 @@ public static class RouteFilterSaveCodec
                     sink.WriteInt(entry.Connection.LengthCentimetres);
                     WriteAnchor(sink, entry.Endpoint); WriteAnchor(sink, entry.CurveMidpoint);
                     sink.WriteString(entry.RoadPrefab);
+                    if (schema >= 6)
+                    {
+                        sink.WriteInt(entry.HasLane ? 1 : 0);
+                        if (entry.HasLane) WriteAnchor(sink, entry.LaneMidpoint);
+                    }
                 }
         }
     }
@@ -500,6 +510,15 @@ public static class RouteFilterSaveCodec
                     entries[i] = new RestrictionEntryIdentity { Connection = new RestrictionTargetIdentity
                         { Kind = entryKind == 1 ? (byte)1 : (byte)0, Anchor = start, EndAnchor = end, LengthCentimetres = entryLength },
                         Endpoint = endpoint, CurveMidpoint = midpoint, RoadPrefab = roadPrefab };
+                    if (data.Schema >= 6)
+                    {
+                        if (!source.ReadInt(out var hasLane) || (hasLane != 0 && hasLane != 1)) return false;
+                        if (hasLane == 1)
+                        {
+                            entries[i].HasLane = true;
+                            if (!ReadAnchor(source, out entries[i].LaneMidpoint)) return false;
+                        }
+                    }
                     validEntries &= entries[i].IsValid;
                 }
                 restriction.EnabledEntries = validEntries ? entries : null;

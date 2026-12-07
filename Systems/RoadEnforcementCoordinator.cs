@@ -11,6 +11,7 @@ using Unity.Burst;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Jobs;
+using Unity.Mathematics;
 
 namespace RouteFilter.Systems;
 
@@ -28,9 +29,15 @@ public sealed partial class RoadEnforcementCoordinator : GameSystemBase
         [ReadOnly] public ComponentLookup<Deleted> Deleted;
         [ReadOnly] public ComponentLookup<Temp> Temporary;
         [ReadOnly] public ComponentLookup<Train> Trains;
-        [ReadOnly] public ComponentLookup<CarCurrentLane> Current;
+        public ComponentLookup<CarCurrentLane> Current;
+        [ReadOnly] public ComponentLookup<Game.Objects.Moving> Moving;
+        [ReadOnly] public ComponentLookup<PrefabRef> Prefabs;
+        [ReadOnly] public ComponentLookup<CarData> CarPrefabs;
+        [ReadOnly] public ComponentLookup<Game.Net.CarLane> RoadLanes;
+        [ReadOnly] public ComponentLookup<Game.Net.PedestrianLane> PedestrianLanes;
+        [ReadOnly] public ComponentLookup<Game.Net.Curve> Curves;
         [ReadOnly] public ComponentLookup<Game.Common.Target> Destinations;
-        [ReadOnly] public BufferLookup<CarNavigationLane> Navigation;
+        public BufferLookup<CarNavigationLane> Navigation;
         public ComponentLookup<PathOwner> Owners;
         public NativeList<EnforcementAttempt> Attempts;
         public NativeParallelHashMap<Entity, int> ByVehicle;
@@ -40,11 +47,11 @@ public sealed partial class RoadEnforcementCoordinator : GameSystemBase
         public int Revision;
         public bool EmergencyProtection;
         public Entity TraceVehicle;
-        private void Trace(Entity vehicle, uint reason) { if (vehicle == TraceVehicle) Counters[20] = reason; }
+        private void Trace(Entity vehicle, uint reason) { if (vehicle == TraceVehicle) Counters[22] = reason; }
         private bool Valid(Entity e) => e != Entity.Null && Entities.Exists(e) && !Deleted.HasComponent(e) && !Temporary.HasComponent(e);
         public void Execute()
         {
-            Counters[20] = 0;
+            Counters[22] = 0;
             for (var i = Attempts.Length - 1; i >= 0; i--)
             {
                 var attempt = Attempts[i];
@@ -53,7 +60,15 @@ public sealed partial class RoadEnforcementCoordinator : GameSystemBase
                     EnforcementPolicy.HasExpired(Frame, attempt.AbsoluteDeadlineFrame))
                 {
                     if (Owners.TryGetComponent(attempt.Vehicle, out var owner) && EnforcementPolicy.OwnsRequest(attempt, owner.m_State, owner.m_ElementIndex))
-                    { owner.m_State = attempt.OriginalPathState; Owners[attempt.Vehicle] = owner; }
+                    {
+                        owner.m_State = attempt.OriginalPathState;
+                        Owners[attempt.Vehicle] = owner;
+                        if (Current.TryGetComponent(attempt.Vehicle, out var restoredCurrent))
+                        {
+                            restoredCurrent.m_LaneFlags &= ~Game.Vehicles.CarLaneFlags.ClearedForPathfind;
+                            Current[attempt.Vehicle] = restoredCurrent;
+                        }
+                    }
                     ByVehicle.Remove(attempt.Vehicle); Attempts.RemoveAtSwapBack(i);
                     if (i < Attempts.Length) ByVehicle[Attempts[i].Vehicle] = i;
                     continue;
@@ -69,15 +84,17 @@ public sealed partial class RoadEnforcementCoordinator : GameSystemBase
             for (var i = 0; i < Evaluations.Length; i++)
             {
                 var v = Evaluations[i];
+                var nextIndex = EnforcementPolicy.NavigationGateIndex(v.m_ViaLane, v.m_ViaLane2, v.m_ViaLane3);
                 if (v.m_Verdict != RerouteSafetyVerdict.Safe) { Counters[9]++; Trace(v.m_Vehicle, 1); continue; }
                 if (!Valid(v.m_Vehicle) || !Valid(v.m_Target) || Trains.HasComponent(v.m_Vehicle) || v.m_RestrictionRevision != Revision ||
                     Frame - v.m_EvaluationFrame > 2 || Frame - v.m_FirstSeenFrame > DeadlineFrames ||
                     !Current.TryGetComponent(v.m_Vehicle, out var current) || current.m_Lane != v.m_EntryLane ||
                     current.m_ChangeLane != Entity.Null || current.m_ChangeProgress != 0 ||
                     !Navigation.TryGetBuffer(v.m_Vehicle, out var nav) ||
-                    (v.m_ViaLane2 != Entity.Null ? nav.Length < 3 || nav[0].m_Lane != v.m_ViaLane || nav[1].m_Lane != v.m_ViaLane2 || nav[2].m_Lane != v.m_NextLane :
-                        v.m_ViaLane == Entity.Null ? nav.Length == 0 || nav[0].m_Lane != v.m_NextLane :
-                        nav.Length < 2 || nav[0].m_Lane != v.m_ViaLane || nav[1].m_Lane != v.m_NextLane))
+                    nav.Length <= nextIndex || nav[nextIndex].m_Lane != v.m_NextLane ||
+                    (nextIndex > 0 && nav[0].m_Lane != v.m_ViaLane) ||
+                    (nextIndex > 1 && nav[1].m_Lane != v.m_ViaLane2) ||
+                    (nextIndex > 2 && nav[2].m_Lane != v.m_ViaLane3))
                 { Counters[14]++; Trace(v.m_Vehicle, 2); continue; }
                 if (EmergencyProtection && EnforcementPolicy.IsExempt(v.m_Category)) { Counters[12]++; Trace(v.m_Vehicle, 3); continue; }
                 if (ByVehicle.ContainsKey(v.m_Vehicle)) { Counters[10]++; Trace(v.m_Vehicle, 4); continue; }
@@ -85,18 +102,30 @@ public sealed partial class RoadEnforcementCoordinator : GameSystemBase
                 if (!Destinations.TryGetComponent(v.m_Vehicle, out var destination) || destination.m_Target == Entity.Null)
                 { Trace(v.m_Vehicle, 6); continue; }
                 if (Frame - Counters[16] >= 64) { Counters[16] = Frame; Counters[18] = 0; }
-                if (Counters[18] >= 4) { Counters[15]++; Trace(v.m_Vehicle, 7); continue; }
+                if (Counters[18] >= 8) { Counters[15]++; Trace(v.m_Vehicle, 7); continue; }
                 if (!Owners.TryGetComponent(v.m_Vehicle, out var owner) || !EnforcementPolicy.CanRequestReroute(owner.m_State)) { Counters[11]++; Trace(v.m_Vehicle, 8); continue; }
+                var gateEnd = current.m_CurvePosition.z;
+                // Anchor the pathfind query origin on the current entry lane at gateEnd and clear
+                // queued navigation lanes that lead into the restricted connector/target. This prevents
+                // CarNavigationSystem.ClearNavigationLanes from truncating current.z to current.y and
+                // prevents PathfindTargetSeeker.GetCarLane from advancing the query start into the
+                // restricted turn connector or target lane.
+                current.m_CurvePosition.z = gateEnd;
+                current.m_LaneFlags |= Game.Vehicles.CarLaneFlags.ClearedForPathfind;
+                Current[v.m_Vehicle] = current;
+                nav.Clear();
+                Counters[21]++;
                 var before = owner.m_State; owner.m_State |= PathFlags.Obsolete; Owners[v.m_Vehicle] = owner;
                 ByVehicle.TryAdd(v.m_Vehicle, Attempts.Length);
                 Attempts.Add(new EnforcementAttempt { Vehicle = v.m_Vehicle, PhysicalVehicle = v.m_PhysicalVehicle, Target = v.m_Target, GateEntryLane = v.m_EntryLane, ViaLane = v.m_ViaLane,
                     ViaLane2 = v.m_ViaLane2,
+                    ViaLane3 = v.m_ViaLane3,
                     OwnedLane = v.m_NextLane, MatchedPrefab = v.m_MatchedPrefab, Generation = ++Generations[0],
                     RestrictionRevision = Revision, OriginalPathState = before, WrittenPathState = owner.m_State,
                     OriginalElementIndex = owner.m_ElementIndex, RequestedFrame = Frame, AbsoluteDeadlineFrame = Frame + DeadlineFrames,
                     Braking = v.m_Braking, GeometryLength = v.m_VehicleGeometryLength,
-                    NativeDestination = destination.m_Target, TraversalEnd = current.m_CurvePosition.z,
-                    Forward = current.m_CurvePosition.z > current.m_CurvePosition.x,
+                    NativeDestination = destination.m_Target, TraversalEnd = gateEnd,
+                    Forward = gateEnd > current.m_CurvePosition.x,
                     Backend = EnforcementBackend.Road, State = EnforcementAttemptState.Requested, Category = v.m_Category });
                 Counters[5]++; Counters[6]++; Counters[18]++;
                 Trace(v.m_Vehicle, 9);
@@ -107,21 +136,28 @@ public sealed partial class RoadEnforcementCoordinator : GameSystemBase
     private NativeParallelHashMap<Entity, int> m_ByVehicle;
     private NativeArray<uint> m_Counters;
     private NativeArray<ulong> m_Generations;
+    private readonly uint[] m_LastCompletedCounters = new uint[23];
     private RestrictionSafetySystem m_Safety;
     private RestrictionIndexSystem m_Index;
     private SimulationSystem m_Simulation;
     private UpdateSystem m_Update;
     private JobHandle m_Work;
     private Entity m_AdmissionTraceVehicle;
+    private bool m_MayHaveRequests;
     public bool EnforcementEnabled { get; set; } = true;
     public int ActiveLeases => 0;
     public int ActiveAttempts { get; private set; }
+    private void SyncCounters()
+    {
+        for (var i = 0; i < m_Counters.Length; i++) m_LastCompletedCounters[i] = m_Counters[i];
+        ActiveAttempts = m_Attempts.Length;
+    }
     protected override void OnCreate()
     {
         base.OnCreate();
         m_Attempts = new NativeList<EnforcementAttempt>(MaxAttempts, Allocator.Persistent);
         m_ByVehicle = new NativeParallelHashMap<Entity, int>(MaxAttempts, Allocator.Persistent);
-        m_Counters = new NativeArray<uint>(21, Allocator.Persistent);
+        m_Counters = new NativeArray<uint>(23, Allocator.Persistent);
         m_Generations = new NativeArray<ulong>(1, Allocator.Persistent);
         m_Safety = World.GetOrCreateSystemManaged<RestrictionSafetySystem>(); m_Index = World.GetOrCreateSystemManaged<RestrictionIndexSystem>();
         m_Simulation = World.GetOrCreateSystemManaged<SimulationSystem>(); m_Update = World.GetOrCreateSystemManaged<UpdateSystem>();
@@ -135,9 +171,9 @@ public sealed partial class RoadEnforcementCoordinator : GameSystemBase
         RestrictionPathfindHook.RetireCompleted();
         if (m_Update.currentPhase == SystemUpdatePhase.Serialize) { ReleaseAll(); return; }
         if (!m_Work.IsCompleted) return;
-        m_Work.Complete(); ActiveAttempts = m_Attempts.Length;
+        m_Work.Complete(); SyncCounters(); m_MayHaveRequests = ActiveAttempts > 0;
         if (m_AdmissionTraceVehicle != Entity.Null && m_AdmissionTraceVehicle == P0Diagnostics.Vehicle)
-            P0Diagnostics.Record("RoadAdmission", m_Counters[20] switch
+            P0Diagnostics.Record("RoadAdmission", m_Counters[22] switch
             {
                 1 => "SafetyNotSafe: see SafetyVerdict/SafetyReason",
                 2 => "ApproachInvalid: revision/age/current lane/lane change/navigation prefix",
@@ -145,7 +181,7 @@ public sealed partial class RoadEnforcementCoordinator : GameSystemBase
                 4 => "ExistingApproachRecord: see AttemptState; not a new request",
                 5 => "ActiveApproachCapacity64Reached",
                 6 => "NativeDestinationMissing",
-                7 => "AdmissionBudget4Per64SimulationFramesReached",
+                7 => "AdmissionBudget8Per64SimulationFramesReached",
                 8 => "PathOwnerMissingOrVanillaRequireNewPathNotRequestable",
                 9 => "Admitted: one-shot Obsolete issued",
                 _ => "NoEvaluationForSelectedVehicleInThisCompletedBatch"
@@ -165,10 +201,14 @@ public sealed partial class RoadEnforcementCoordinator : GameSystemBase
         if (m_Index.ActiveTargetCount == 0 && m_Attempts.Length == 0) return;
         // EvaluationCount returns zero while fresh work is pending; use its deferred array/dependency.
         var evaluations = m_Safety.GetEvaluations(out var safetyDependency);
+        m_MayHaveRequests = ActiveAttempts > 0 || m_Safety.EvaluationCount > 0;
         m_AdmissionTraceVehicle = P0Diagnostics.Vehicle;
         m_Work = new AdmitJob { Evaluations = evaluations, Entities = GetEntityStorageInfoLookup(), Deleted = GetComponentLookup<Deleted>(true),
-            Temporary = GetComponentLookup<Temp>(true), Trains = GetComponentLookup<Train>(true), Current = GetComponentLookup<CarCurrentLane>(true),
-            Navigation = GetBufferLookup<CarNavigationLane>(true), Owners = GetComponentLookup<PathOwner>(), Attempts = m_Attempts,
+            Temporary = GetComponentLookup<Temp>(true), Trains = GetComponentLookup<Train>(true), Current = GetComponentLookup<CarCurrentLane>(),
+            Moving = GetComponentLookup<Game.Objects.Moving>(true), Prefabs = GetComponentLookup<PrefabRef>(true),
+            CarPrefabs = GetComponentLookup<CarData>(true), RoadLanes = GetComponentLookup<Game.Net.CarLane>(true),
+            PedestrianLanes = GetComponentLookup<Game.Net.PedestrianLane>(true), Curves = GetComponentLookup<Game.Net.Curve>(true),
+            Navigation = GetBufferLookup<CarNavigationLane>(), Owners = GetComponentLookup<PathOwner>(), Attempts = m_Attempts,
             Destinations = GetComponentLookup<Game.Common.Target>(true),
             ByVehicle = m_ByVehicle, Counters = m_Counters, Generations = m_Generations, Frame = m_Simulation.frameIndex, Revision = m_Index.Revision,
             EmergencyProtection = Mod.Settings?.EmergencyProtection ?? true, TraceVehicle = m_AdmissionTraceVehicle }.Schedule(JobHandle.CombineDependencies(Dependency, safetyDependency));
@@ -181,8 +221,10 @@ public sealed partial class RoadEnforcementCoordinator : GameSystemBase
     {
         attempt = default;
         invariant = "None";
-        if (!m_Work.IsCompleted) { invariant = "RoadAdmissionJobStillPending"; return false; }
+        if (!m_MayHaveRequests && m_Work.IsCompleted && ActiveAttempts == 0) { invariant = "NoOwnedRoadAttemptForCanonicalVehicle"; return false; }
         m_Work.Complete();
+        SyncCounters();
+        m_MayHaveRequests = ActiveAttempts > 0;
         if (!m_ByVehicle.TryGetValue(vehicle, out var index)) { invariant = "NoOwnedRoadAttemptForCanonicalVehicle"; return false; }
         attempt = m_Attempts[index];
         if (attempt.State != EnforcementAttemptState.Requested) { invariant = "RoadAttemptAlreadyTerminal"; return false; }
@@ -198,8 +240,8 @@ public sealed partial class RoadEnforcementCoordinator : GameSystemBase
         out RoadQueryOutcome accepted)
     {
         accepted = RoadQueryOutcome.EnforcementUncertain;
-        if (!m_Work.IsCompleted) return false; // Keep the no-route native result held; no blocking wait.
         m_Work.Complete();
+        SyncCounters();
         if (!m_ByVehicle.TryGetValue(captured.Vehicle, out var i)) return RefuseReceipt(captured, "AttemptMissingFromVehicleMap");
         var attempt = m_Attempts[i];
         if (!EnforcementPolicy.OwnsRoadReceipt(attempt, captured)) return RefuseReceipt(captured, $"ReceiptIdentityMismatch liveGeneration={attempt.Generation} receiptGeneration={captured.Generation} state={attempt.State} intercepted={attempt.QueryIntercepted}");
@@ -218,7 +260,7 @@ public sealed partial class RoadEnforcementCoordinator : GameSystemBase
         if (!StillForbidden(attempt)) return RefuseReceipt(captured, "ForbiddenPrefabNoLongerMatchesCurrentTargetAndLayout");
         if (!EntityManager.TryGetComponent(attempt.Vehicle, out CarCurrentLane current) ||
             current.m_Lane != attempt.GateEntryLane || current.m_ChangeLane != Entity.Null || current.m_ChangeProgress != 0 ||
-            (attempt.Forward ? current.m_CurvePosition.x >= attempt.TraversalEnd : current.m_CurvePosition.x <= attempt.TraversalEnd)) return RefuseReceipt(captured, $"ApproachInvariantChanged currentLane={current.m_Lane} expectedEntry={attempt.GateEntryLane} changeLane={current.m_ChangeLane} changeProgress={current.m_ChangeProgress} position={current.m_CurvePosition.x} endpoint={attempt.TraversalEnd}");
+            (attempt.Forward ? current.m_CurvePosition.x > attempt.TraversalEnd + 1e-4f : current.m_CurvePosition.x < attempt.TraversalEnd - 1e-4f)) return RefuseReceipt(captured, $"ApproachInvariantChanged currentLane={current.m_Lane} expectedEntry={attempt.GateEntryLane} changeLane={current.m_ChangeLane} changeProgress={current.m_ChangeProgress} position={current.m_CurvePosition.x} endpoint={attempt.TraversalEnd}");
         if (outcome == RoadQueryOutcome.ConfirmedNoAlternative)
         {
             if (!EntityManager.TryGetComponent(attempt.Vehicle, out PathOwner owner) ||
@@ -245,11 +287,11 @@ public sealed partial class RoadEnforcementCoordinator : GameSystemBase
                 if (layout.IsCreated && layout.Length > 0 && !includesHead) commands.AddComponent(attempt.Vehicle, default(Deleted));
             }
             attempt.State = EnforcementAttemptState.ConfirmedNoAlternative;
-            m_Counters[20]++;
+            m_Counters[20]++; m_LastCompletedCounters[20] = m_Counters[20];
         }
         else if (outcome == RoadQueryOutcome.AlternativePathFound)
-        { attempt.State = EnforcementAttemptState.Rerouted; m_Counters[7]++; }
-        else { attempt.State = EnforcementAttemptState.Grandfathered; m_Counters[8]++; m_Counters[19]++; }
+        { attempt.State = EnforcementAttemptState.Rerouted; m_Counters[7]++; m_LastCompletedCounters[7] = m_Counters[7]; }
+        else { attempt.State = EnforcementAttemptState.Grandfathered; m_Counters[8]++; m_Counters[19]++; m_LastCompletedCounters[8] = m_Counters[8]; m_LastCompletedCounters[19] = m_Counters[19]; }
         m_Attempts[i] = attempt; accepted = outcome;
         P0Diagnostics.OwnedResult(attempt.Vehicle, outcome, attempt.Generation);
         if (attempt.Vehicle == P0Diagnostics.Vehicle)
@@ -297,12 +339,17 @@ public sealed partial class RoadEnforcementCoordinator : GameSystemBase
             if (!EnforcementPolicy.OwnsRequest(attempt, owner.m_State, owner.m_ElementIndex)) continue;
             owner.m_State = attempt.OriginalPathState; EntityManager.SetComponentData(attempt.Vehicle, owner);
         }
-        m_Attempts.Clear(); m_ByVehicle.Clear(); ActiveAttempts = 0;
+        m_Attempts.Clear(); m_ByVehicle.Clear(); ActiveAttempts = 0; m_MayHaveRequests = false;
     }
-    public void ResetRuntimeState() { ReleaseAll(); for (var i = 0; i < m_Counters.Length; i++) m_Counters[i] = 0; }
+    public void ResetRuntimeState()
+    {
+        ReleaseAll();
+        for (var i = 0; i < m_Counters.Length; i++) { m_Counters[i] = 0; m_LastCompletedCounters[i] = 0; }
+    }
     public void CopyCounters(NativeArray<uint> destination)
     {
-        if (!destination.IsCreated || destination.Length < 20 || !m_Work.IsCompleted) return;
-        m_Work.Complete(); for (var i = 0; i < System.Math.Min(destination.Length, m_Counters.Length); i++) destination[i] = m_Counters[i];
+        if (!destination.IsCreated || destination.Length < 20) return;
+        if (m_Work.IsCompleted) { m_Work.Complete(); SyncCounters(); }
+        for (var i = 0; i < System.Math.Min(destination.Length, m_LastCompletedCounters.Length); i++) destination[i] = m_LastCompletedCounters[i];
     }
 }

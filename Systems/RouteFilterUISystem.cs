@@ -68,6 +68,7 @@ public sealed partial class RouteFilterUISystem : UISystemBase
     private bool m_ContentAvailabilityDirty;
     private bool m_PendingLoadRefresh;
     private float m_NextCatalogPoll;
+    private int m_LastCatalogPrefabEntityCount;
 
     public override GameMode gameMode => GameMode.GameOrEditor;
 
@@ -182,6 +183,7 @@ public sealed partial class RouteFilterUISystem : UISystemBase
         // Compare actual catalog membership instead; never rebuild from a global version.
         if (m_AssetsById.Count != 0 && !m_PendingLoadRefresh && !m_ContentAvailabilityDirty)
         {
+            if (m_VehiclePrefabQuery.CalculateEntityCount() == m_LastCatalogPrefabEntityCount) return;
             using var prefabs = m_VehiclePrefabQuery.ToEntityArray(Allocator.Temp);
             var eligible = 0;
             var changed = false;
@@ -193,7 +195,11 @@ public sealed partial class RouteFilterUISystem : UISystemBase
                 eligible++;
                 if (!m_ModeByAsset.TryGetValue(prefab, out var oldMode) || oldMode != mode) changed = true;
             }
-            if (!changed && eligible == m_AssetsById.Count) return;
+            if (!changed && eligible == m_AssetsById.Count)
+            {
+                m_LastCatalogPrefabEntityCount = prefabs.Length;
+                return;
+            }
         }
         RefreshAssetCatalog();
     }
@@ -399,6 +405,7 @@ public sealed partial class RouteFilterUISystem : UISystemBase
 
         // Remember the world state this catalog was built from so later prefab or
         // component additions trigger a rebuild instead of being missed forever.
+        m_LastCatalogPrefabEntityCount = prefabEntities.Length;
         m_ContentAvailabilityDirty = false;
         m_PendingLoadRefresh = false;
         Mod.Log.Info($"Vehicle asset catalog refreshed: {ordered.Length} assets, {m_ChildrenByAsset.Sum(pair => pair.Value.Count)} grouped trailers");

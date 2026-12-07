@@ -104,7 +104,7 @@ public sealed partial class RoadRestrictionVisualSignsSystem
             for(int i=0;i<legends.Length;i++)
                 if(SignAssemblyFrame.TryPlateAnchor(bounds.min,bounds.max,actualMainScale,SignAppearance.PlateHeight(firstPlate,i,m_PlateSpacing),out var plateAnchor))
                     m_Resources.Plate(root.transform,plateAnchor,legends[i],ActiveSignLocale,profile);
-            if(legends.Length>0) Mod.Log.Info($"[RouteFilter.SignFrame] target={target} main={prefab.Name} frontLocal=+Z mainBoundsFront={bounds.max.z} scale={actualMainScale} approach={-math.forward(rotation)} plateFront={bounds.max.z*actualMainScale+.020f}");
+            if(legends.Length>0 && Mod.Settings?.VerboseDiagnostics == true) Mod.Log.Info($"[RouteFilter.SignFrame] target={target} main={prefab.Name} frontLocal=+Z mainBoundsFront={bounds.max.z} scale={actualMainScale} approach={-math.forward(rotation)} plateFront={bounds.max.z*actualMainScale+.020f}");
         }
         catch (Exception error) { WarnOnce("RF-Plate", "RF-Plate unavailable; main sign retained: " + error.Message); }
     }

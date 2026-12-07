@@ -121,6 +121,16 @@ Check(EnforcementPolicy.OwnsRoadReceipt(liveAttempt, liveAttempt), "exact owned 
 var changedPhysical = liveAttempt;
 changedPhysical.PhysicalVehicle = new Unity.Entities.Entity { Index = 987, Version = 1 };
 Check(!EnforcementPolicy.OwnsRoadReceipt(liveAttempt, changedPhysical), "road receipt cannot substitute physical prefab evidence");
+var upstreamAttempt = liveAttempt;
+upstreamAttempt.ViaLane = new Unity.Entities.Entity { Index = 91 };
+upstreamAttempt.ViaLane2 = new Unity.Entities.Entity { Index = 92 };
+upstreamAttempt.ViaLane3 = new Unity.Entities.Entity { Index = 93 };
+Check(EnforcementPolicy.NavigationGateIndex(upstreamAttempt.ViaLane, upstreamAttempt.ViaLane2, upstreamAttempt.ViaLane3) == 3,
+    "a node candidate looks past all three intervening navigation lanes");
+var changedUpstream = upstreamAttempt;
+changedUpstream.ViaLane3.Version++;
+Check(!EnforcementPolicy.OwnsRoadReceipt(upstreamAttempt, changedUpstream),
+    "the extended lookahead cannot adopt a receipt for a different final approach lane");
 for (var variant = 0; variant < 8; variant++)
 {
     var stale = liveAttempt;
@@ -186,3 +196,64 @@ Check(EnforcementPolicy.OwnsRailReceipt(reversedRail, reversedRail), "reversed r
 var changedFront = reversedRail; changedFront.NavigationVehicle.Version++;
 Check(!EnforcementPolicy.OwnsRailReceipt(reversedRail, changedFront), "changed rail front invalidates no-route receipt");
 Console.WriteLine("PASS: query-only before-gate admission and independent rail physical-front receipt.");
+
+// Interchange: approach -> straight (restricted) -> destination, or approach ->
+// ring motorway -> destination. A query starting in straight's connector cannot
+// go backwards to the split, even though a legal route exists for the vehicle.
+var entryLane = new Unity.Entities.Entity { Index = 801, Version = 1 };
+var entryRoad = new Unity.Entities.Entity { Index = 802, Version = 1 };
+var parallelLane = new Unity.Entities.Entity { Index = 803, Version = 1 };
+var connector = new Unity.Entities.Entity { Index = 804, Version = 1 };
+var junction = new Unity.Entities.Entity { Index = 805, Version = 1 };
+bool CanReachDestination(int start, bool restrictStraight)
+{
+    var edges = new[] { (0, 1), (1, 2), (2, 5), (0, 3), (3, 4), (4, 5) };
+    var seen = new HashSet<int> { start }; var pending = new Queue<int>(); pending.Enqueue(start);
+    while (pending.Count > 0)
+    {
+        var at = pending.Dequeue(); if (at == 5) return true;
+        foreach (var (from, to) in edges)
+            if (from == at && !(restrictStraight && to == 2) && seen.Add(to)) pending.Enqueue(to);
+    }
+    return false;
+}
+Check(CanReachDestination(0, true), "ring motorway reaches original destination with straight restricted");
+Check(!CanReachDestination(1, true) && CanReachDestination(1, false),
+    "committed connector produces false no-route counterfactual despite ring motorway");
+var committedOriginProof = exhausted;
+committedOriginProof.ExactNoRouteScope = EnforcementPolicy.RoadOriginOnEntryGroup(entryLane, entryRoad, connector, junction);
+Check(EnforcementPolicy.ClassifyRoadQuery(committedOriginProof) == RoadQueryOutcome.EnforcementUncertain,
+    "interchange committed origin must never authorize deletion, even with successful baseline");
+Check(EnforcementPolicy.RoadOriginOnEntryGroup(entryLane, entryRoad, entryLane, entryRoad), "entry origin retains exact no-route eligibility");
+Check(EnforcementPolicy.RoadOriginOnEntryGroup(entryLane, entryRoad, parallelLane, entryRoad), "parallel entry starts retain eligibility");
+Check(!EnforcementPolicy.RoadOriginOnEntryGroup(entryLane, default, entryLane, default), "missing entry owner is not proof");
+Check(!EnforcementPolicy.RoadOriginOnEntryGroup(entryLane, entryRoad, default, default), "missing start is not proof");
+Check(!EnforcementPolicy.RoadOriginOnEntryGroup(entryLane, entryRoad, connector, default), "unknown connector owner is not proof");
+var detourFromCommitted = alternative; detourFromCommitted.ExactNoRouteScope = false;
+Check(EnforcementPolicy.ClassifyRoadQuery(detourFromCommitted) == RoadQueryOutcome.AlternativePathFound,
+    "an actually found bypass remains usable even when no-route proof is ineligible");
+Console.WriteLine("PASS: interchange/ring motorway false-no-route regression, start ownership, and successful detour adoption.");
+
+// The native prefix preparation must end before the split, rather than merely
+// refusing the reserved approach. Same formula as Game 1.6 VehicleUtils; keep
+// one metre beyond its rounding epsilon so a subsequent query can use the ramp.
+Check(EnforcementPolicy.CanResetRoadQueryOrigin(200f, 70f, 30f, 1000f), "highway approach can trim obsolete straight reservation before split");
+Check(!EnforcementPolicy.CanResetRoadQueryOrigin(80f, 70f, 30f, 1000f), "late vehicle never has its braking prefix retracted past safe horizon");
+Check(EnforcementPolicy.CanResetRoadQueryOrigin(5f, 0f, 0f, 500f), "stopped vehicle can discard future straight reservation");
+foreach (var distance in new[] { 0f, -1f, float.NaN, float.PositiveInfinity })
+    Check(!EnforcementPolicy.CanResetRoadQueryOrigin(distance, 10f, 20f, 100f), "unknown/invalid approach cannot authorize navigation change");
+foreach (var bad in new[] { -1f, float.NaN, float.PositiveInfinity })
+{
+    Check(!EnforcementPolicy.CanResetRoadQueryOrigin(200f, bad, 30f, 1000f), "invalid braking measurement preserves navigation");
+    Check(!EnforcementPolicy.CanResetRoadQueryOrigin(200f, 70f, bad, 1000f), "invalid speed preserves navigation");
+    Check(!EnforcementPolicy.CanResetRoadQueryOrigin(200f, 70f, 30f, bad), "invalid curve length preserves navigation");
+}
+foreach (var speed in new[] { 0f, 10f, 30f, 50f })
+foreach (var braking in new[] { 0f, 20f, 100f, 300f })
+{
+    var horizon = Math.Max(0f, braking + speed * (1.0666667f + 4f / 15f) - .01f);
+    Check(!EnforcementPolicy.CanResetRoadQueryOrigin(horizon + 1f, braking, speed, 1000f), "rounding and one-metre split guard required");
+    Check(EnforcementPolicy.CanResetRoadQueryOrigin(horizon + 2f, braking, speed, 1000f), "safe prefix can end on approach for either lane traversal direction");
+}
+Check(CanReachDestination(0, true), "native prefix ending before split has the ring motorway route");
+Console.WriteLine("PASS: native road braking-prefix preparation eligibility, invalid measurements, and split margin boundaries. Native API execution still requires game verification.");

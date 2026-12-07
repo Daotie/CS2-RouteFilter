@@ -101,6 +101,7 @@ public struct EnforcementAttempt
     public Entity GateEntryLane;
     public Entity ViaLane;
     public Entity ViaLane2;
+    public Entity ViaLane3;
     /// <summary>Imminent forbidden lane required in the query exclusion set. No physical blockage.</summary>
     public Entity OwnedLane;
     public Entity NativeDestination;
@@ -148,6 +149,25 @@ public struct CanonicalApproachKey : IEquatable<CanonicalApproachKey>
 /// </summary>
 public static class EnforcementPolicy
 {
+    // VehicleUtils.ClearNavigationForPathfind retains the native braking horizon,
+    // then clears only the navigation beyond it. Require that horizon to end on
+    // the current approach, with a metre of numerical headroom before the split.
+    public static bool CanResetRoadQueryOrigin(float approachDistance, float brakingDistance, float speed, float curveLength)
+    {
+        if (!(approachDistance > 0f) || !(brakingDistance >= 0f) || !(speed >= 0f) || !(curveLength > 0f) ||
+            float.IsInfinity(approachDistance) || float.IsInfinity(brakingDistance) ||
+            float.IsInfinity(speed) || float.IsInfinity(curveLength)) return false;
+        var horizon = Math.Max(0f, brakingDistance + speed * (1.0666667f + 4f / 15f) - .01f);
+        return approachDistance > horizon + curveLength * .000001f + 1f;
+    }
+
+    // An exhausted search beyond a junction says nothing about the bypass that
+    // was available on the approach. Parallel start lanes are valid only on the
+    // same entry road; null/missing ownership must never authorize removal.
+    public static bool RoadOriginOnEntryGroup(Entity entry, Entity entryOwner, Entity origin, Entity originOwner)
+        => entry != default && origin != default && entryOwner != default &&
+           (origin == entry || originOwner == entryOwner);
+
     // Query-only exclusion does not require braking distance: it never changes physical lanes.
     // It must still be upstream; results independently revalidate live position before deletion.
     public static bool CanRunQueryBeforeGate(float remaining)
@@ -167,7 +187,10 @@ public static class EnforcementPolicy
            live.Target == receipt.Target && live.MatchedPrefab == receipt.MatchedPrefab &&
            live.RestrictionRevision == receipt.RestrictionRevision && live.OwnedLane == receipt.OwnedLane &&
            live.GateEntryLane == receipt.GateEntryLane && live.NativeDestination == receipt.NativeDestination &&
-           live.ViaLane == receipt.ViaLane && live.ViaLane2 == receipt.ViaLane2;
+           live.ViaLane == receipt.ViaLane && live.ViaLane2 == receipt.ViaLane2 && live.ViaLane3 == receipt.ViaLane3;
+
+    public static int NavigationGateIndex(Entity via, Entity via2, Entity via3)
+        => via3 != default ? 3 : via2 != default ? 2 : via != default ? 1 : 0;
 
     public static RoadQueryOutcome ClassifyRoadQuery(in RoadQueryProof proof)
     {

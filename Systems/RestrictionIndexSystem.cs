@@ -1,6 +1,8 @@
 using Colossal.Entities;
 using Game;
+using Game.Common;
 using Game.Net;
+using Game.Tools;
 using RouteFilter.Components;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -22,12 +24,14 @@ public sealed partial class RestrictionIndexSystem : GameSystemBase
 
     private EntityQuery m_RestrictedNodes;
     private EntityQuery m_RestrictedSegments;
+    private EntityQuery m_NetworkChanged;
     private RestrictionTopology m_Current = new();
     private RestrictionTopology m_Scratch = new();
     private readonly List<DirectedLaneTraversal> m_InternalTraversals = new(64);
     private readonly List<DirectedLaneTraversal> m_AdjacentTraversals = new(128);
     private readonly HashSet<Entity> m_AdjacentOwners = new();
     private int m_RefreshTicks = kPeriodicRefreshTicks;
+    private bool m_NetworkDirty = true;
 
     /// <summary>Increments only when the logical restriction topology really changes.</summary>
     public int Revision { get; private set; }
@@ -168,6 +172,7 @@ public sealed partial class RestrictionIndexSystem : GameSystemBase
         m_AdjacentTraversals.Clear();
         m_AdjacentOwners.Clear();
         m_RefreshTicks = kPeriodicRefreshTicks;
+        m_NetworkDirty = true;
         Revision++;
     }
 
@@ -181,25 +186,49 @@ public sealed partial class RestrictionIndexSystem : GameSystemBase
             ComponentType.ReadOnly<Edge>(),
             ComponentType.ReadOnly<SegmentAssetRestrictionV1>(),
             ComponentType.ReadOnly<RestrictedVehicleAssetV1>());
+        m_NetworkChanged = GetEntityQuery(new EntityQueryDesc
+        {
+            Any = new[] { ComponentType.ReadOnly<Node>(), ComponentType.ReadOnly<Edge>() },
+            All = new[] { ComponentType.ReadOnly<Updated>() },
+            None = new[] { ComponentType.ReadOnly<Temp>() }
+        }, new EntityQueryDesc
+        {
+            Any = new[] { ComponentType.ReadOnly<Node>(), ComponentType.ReadOnly<Edge>() },
+            All = new[] { ComponentType.ReadOnly<Deleted>() },
+            None = new[] { ComponentType.ReadOnly<Temp>() }
+        });
     }
 
     protected override void OnUpdate()
     {
+        if (!m_NetworkChanged.IsEmptyIgnoreFilter) m_NetworkDirty = true;
+
         // Empty city configuration: cached query emptiness, no topology snapshots/arrays/logs.
         if (m_Current.ActiveTargets.Count == 0 && m_RestrictedNodes.IsEmptyIgnoreFilter &&
             m_RestrictedSegments.IsEmptyIgnoreFilter)
         {
+            if (Mod.RestrictionsDirty) Revision++;
             Mod.RestrictionsDirty = false;
+            m_NetworkDirty = false;
             m_RefreshTicks = 0;
             return;
         }
-        if (!Mod.RestrictionsDirty && ++m_RefreshTicks < kPeriodicRefreshTicks) return;
+        if (!Mod.RestrictionsDirty)
+        {
+            if (!m_NetworkDirty || ++m_RefreshTicks < kPeriodicRefreshTicks) return;
+        }
 
+        var explicitDirty = Mod.RestrictionsDirty;
         Mod.RestrictionsDirty = false;
+        m_NetworkDirty = false;
         m_RefreshTicks = 0;
         BuildTopology(m_Scratch);
 
-        if (m_Current.ContentEquals(m_Scratch)) return;
+        if (m_Current.ContentEquals(m_Scratch))
+        {
+            if (explicitDirty) Revision++;
+            return;
+        }
 
         var previous = m_Current;
         m_Current = m_Scratch;
@@ -235,7 +264,8 @@ public sealed partial class RestrictionIndexSystem : GameSystemBase
         var targetPrefabs = topology.PrefabsFor(target);
         foreach (var asset in assets)
         {
-            if (asset.m_Prefab == Entity.Null || !targetPrefabs.Add(asset.m_Prefab)) continue;
+            if (asset.m_Prefab == Entity.Null || !EntityManager.HasComponent<Game.Prefabs.CarData>(asset.m_Prefab) ||
+                !targetPrefabs.Add(asset.m_Prefab)) continue;
             topology.RestrictedPrefabs.Add(asset.m_Prefab);
         }
 
@@ -357,9 +387,21 @@ public sealed partial class RestrictionIndexSystem : GameSystemBase
         AddOwnerTraversals(topology, segment, segment, m_InternalTraversals);
         var edge = EntityManager.GetComponentData<Edge>(segment);
         if (edge.m_Start != Entity.Null && m_AdjacentOwners.Add(edge.m_Start))
+        {
             AddOwnerTraversals(topology, segment, edge.m_Start, m_AdjacentTraversals);
+            if (EntityManager.TryGetBuffer(edge.m_Start, true, out DynamicBuffer<ConnectedEdge> startConnected))
+                foreach (var connected in startConnected)
+                    if (connected.m_Edge != Entity.Null && connected.m_Edge != segment && m_AdjacentOwners.Add(connected.m_Edge))
+                        AddOwnerTraversals(topology, segment, connected.m_Edge, m_AdjacentTraversals);
+        }
         if (edge.m_End != Entity.Null && m_AdjacentOwners.Add(edge.m_End))
+        {
             AddOwnerTraversals(topology, segment, edge.m_End, m_AdjacentTraversals);
+            if (EntityManager.TryGetBuffer(edge.m_End, true, out DynamicBuffer<ConnectedEdge> endConnected))
+                foreach (var connected in endConnected)
+                    if (connected.m_Edge != Entity.Null && connected.m_Edge != segment && m_AdjacentOwners.Add(connected.m_Edge))
+                        AddOwnerTraversals(topology, segment, connected.m_Edge, m_AdjacentTraversals);
+        }
 
         var internalLanes = topology.InternalLanesFor(segment);
         foreach (var traversal in m_InternalTraversals) internalLanes.Add(traversal.Lane);
@@ -380,6 +422,11 @@ public sealed partial class RestrictionIndexSystem : GameSystemBase
                 if (adjacent.To.Equals(internalTraversal.From))
                 {
                     var endpoint = GetEndpoint(edge, adjacent.Owner);
+                    if (endpoint == RestrictionEndpoint.None && edge.m_Start != edge.m_End)
+                    {
+                        if (adjacent.To.GetOwnerIndex() == edge.m_Start.Index) endpoint = RestrictionEndpoint.Start;
+                        else if (adjacent.To.GetOwnerIndex() == edge.m_End.Index) endpoint = RestrictionEndpoint.End;
+                    }
                     if (endpoint == RestrictionEndpoint.None)
                     {
                         AddAmbiguity(topology, segment, internalTraversal.Lane, adjacent.Lane,

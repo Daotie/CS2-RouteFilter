@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.1.2-2d8b70" alt="Version 2.1.2">
+  <img src="https://img.shields.io/badge/version-2.1.3-2d8b70" alt="Version 2.1.3">
   <img src="https://img.shields.io/badge/status-stable-1976d2" alt="Status">
   <img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="License">
 </p>
@@ -30,7 +30,7 @@
 
 ---
 
-**2.1.2:** Fixed intermittent segment restrictions not taking effect. See the [changelog](CHANGELOG.md).
+**2.1.3:** Supports Cities: Skylines II 1.7.*, improves detours and earlier node detection, and adds entry lane selection. See the [changelog](CHANGELOG.md).
 
 RouteFilter lets you decide which exact vehicle assets may pass through one network node or an entire road, tram, train, or subway segment.
 
@@ -137,7 +137,7 @@ The shortcut is remappable in the game's settings. Closing the panel also closes
 
 ## Save data and upgrades
 
-RouteFilter `2.1.2` stores each restricted target's forbidden asset list in the save's versioned payload using stable prefab names and re-applies it after loading.
+RouteFilter `2.1.3` stores each restricted target's forbidden asset list in the save's versioned payload using stable prefab names and re-applies it after loading.
 
 Saves from `1.0.1` and earlier remain readable; their per-entity restriction data is preserved.
 

@@ -3,9 +3,9 @@
     <Configurations>Debug;Release</Configurations>
     <AssemblyName>RouteFilter</AssemblyName>
     <RootNamespace>RouteFilter</RootNamespace>
-    <Version>2.1.2</Version>
-    <AssemblyVersion>2.1.2.0</AssemblyVersion>
-    <FileVersion>2.1.2.0</FileVersion>
+    <Version>2.1.3</Version>
+    <AssemblyVersion>2.1.3.0</AssemblyVersion>
+    <FileVersion>2.1.3.0</FileVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <HarmonyPath Condition="'$(HarmonyPath)' == ''">$(MSBuildProjectDirectory)\tools\dependencies\0Harmony.dll</HarmonyPath>
     <Authors>Daotie</Authors>
@@ -14,11 +14,19 @@
     <PublishConfigurationPath>Properties\PublishConfiguration.xml</PublishConfigurationPath>
     <TargetFramework>net48</TargetFramework>
     <LangVersion>9.0</LangVersion>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    <PathMap>$(MSBuildProjectDirectory)=/RouteFilter</PathMap>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <DebugSymbols Condition="'$(Configuration)' == 'Release'">false</DebugSymbols>
+    <InstallationPath Condition="'$(InstallationPath)' == '' AND '$(CSII_INSTALLATIONPATH)' != ''">$(CSII_INSTALLATIONPATH)</InstallationPath>
+    <ToolchainPath Condition="'$(ToolchainPath)' == '' AND '$(InstallationPath)' != '' AND Exists('$(InstallationPath)\Cities2_Data\Content\Game\.ModdingToolchain\Mod.props')">$(InstallationPath)\Cities2_Data\Content\Game\.ModdingToolchain</ToolchainPath>
     <ToolchainPath Condition="'$(ToolchainPath)' == '' AND '$(CSII_TOOLPATH)' != ''">$(CSII_TOOLPATH)</ToolchainPath>
-    <ToolchainPath Condition="'$(ToolchainPath)' == '' AND Exists('D:\SteamLibrary\steamapps\common\Cities Skylines II\Cities2_Data\Content\Game\.ModdingToolchain\Mod.props')">D:\SteamLibrary\steamapps\common\Cities Skylines II\Cities2_Data\Content\Game\.ModdingToolchain</ToolchainPath>
+    <ModPublisherPath Condition="'$(ModPublisherPath)' == '' AND '$(CSII_MODPUBLISHERPATH)' != ''">$(CSII_MODPUBLISHERPATH)</ModPublisherPath>
     <ModPublisherPath Condition="'$(ModPublisherPath)' == '' AND Exists('$(ToolchainPath)\ModPublisher\ModPublisher.exe')">$(ToolchainPath)\ModPublisher\ModPublisher.exe</ModPublisherPath>
-    <ModPublisherPath Condition="'$(ModPublisherPath)' == '' AND Exists('D:\SteamLibrary\steamapps\common\Cities Skylines II\Cities2_Data\Content\Game\.ModdingToolchain\ModPublisher\ModPublisher.exe')">D:\SteamLibrary\steamapps\common\Cities Skylines II\Cities2_Data\Content\Game\.ModdingToolchain\ModPublisher\ModPublisher.exe</ModPublisherPath>
-    <ManagedPath Condition="'$(ManagedPath)' == '' AND Exists('D:\SteamLibrary\steamapps\common\Cities Skylines II\Cities2_Data\Managed\Game.dll')">D:\SteamLibrary\steamapps\common\Cities Skylines II\Cities2_Data\Managed</ManagedPath>
+    <ManagedPath Condition="'$(ManagedPath)' == '' AND '$(CSII_MANAGEDPATH)' != ''">$(CSII_MANAGEDPATH)</ManagedPath>
+    <ManagedPath Condition="'$(ManagedPath)' == '' AND '$(InstallationPath)' != '' AND Exists('$(InstallationPath)\Cities2_Data\Managed\Game.dll')">$(InstallationPath)\Cities2_Data\Managed</ManagedPath>
+    <MSCORLIBPath Condition="'$(MSCORLIBPath)' == '' AND '$(CSII_MSCORLIBPATH)' != ''">$(CSII_MSCORLIBPATH)</MSCORLIBPath>
     <MSCORLIBPath Condition="'$(MSCORLIBPath)' == '' AND Exists('$(ManagedPath)\mscorlib.dll')">$(ManagedPath)\mscorlib.dll</MSCORLIBPath>
     <EnableDefaultItems>true</EnableDefaultItems>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
@@ -57,7 +65,7 @@
     <EmbeddedResource Include="RF-Plate_BaseColor.png;RF-Plate_MaskMap.png;RF-Plate_ControlMask.png" LogicalName="RouteFilter.%(Filename)%(Extension)" />
     <Compile Include="Mod.cs;Setting.cs;Components\**\*.cs;Systems\**\*.cs" />
     <Compile Remove="tools\**\*.cs" />
-    <Compile Remove="tmp\**\*.cs;RouteFilterCleanup\**\*.cs" />
+    <Compile Remove="tmp\**\*.cs" />
     <None Remove="tools\**" />
   </ItemGroup>
 

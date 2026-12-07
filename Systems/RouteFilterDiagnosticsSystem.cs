@@ -27,7 +27,7 @@ namespace RouteFilter.Systems;
 public sealed partial class RouteFilterDiagnosticsSystem : GameSystemBase
 {
     private const int kReportIntervalFrames = 300;
-    private const int kCounterSlots = 21;
+    private const int kCounterSlots = 22;
 
     private RoadEnforcementCoordinator m_Road = null!;
     private RailEnforcementBackend m_Rail = null!;
@@ -64,6 +64,7 @@ public sealed partial class RouteFilterDiagnosticsSystem : GameSystemBase
         public int RoadUnsafe;
         public int RoadUnknown;
         public int RoadReroutesRequested;
+        public int RoadOriginsPrepared;
         public int RoadLeasesAcquired;
         public int RoadLeasesReleased;
         public int RoadLeasesReasserted;
@@ -123,7 +124,7 @@ public sealed partial class RouteFilterDiagnosticsSystem : GameSystemBase
         var frame = m_Simulation.frameIndex;
         var requested = Mod.ConsumeDiagnosticsRequest();
         var elapsed = unchecked((int)(frame - m_WindowStartFrame));
-        if (!requested && (m_Index.ActiveTargetCount == 0 || Mod.Settings?.VerboseDiagnostics != true)) return;
+        if (!requested && ((m_Index.ActiveTargetCount == 0 && m_Rail.WatchedEntryLanes == 0) || Mod.Settings?.VerboseDiagnostics != true)) return;
         if (!requested && (uint)elapsed < kReportIntervalFrames) return;
 
         LastWindow = Sample(frame, elapsed <= 0 ? 1u : (uint)elapsed);
@@ -154,6 +155,7 @@ public sealed partial class RouteFilterDiagnosticsSystem : GameSystemBase
             RoadUnknown = safety.m_Unknown,
             RoadCandidatesMatched = safety.m_Evaluated,
             RoadReroutesRequested = Delta(m_RoadCounters, m_RoadPrevious, 5),
+            RoadOriginsPrepared = Delta(m_RoadCounters, m_RoadPrevious, 21),
             RoadLeasesAcquired = Delta(m_RoadCounters, m_RoadPrevious, 0),
             RoadLeasesReleased = Delta(m_RoadCounters, m_RoadPrevious, 1),
             RoadLeasesReasserted = Delta(m_RoadCounters, m_RoadPrevious, 2),
@@ -192,7 +194,7 @@ public sealed partial class RouteFilterDiagnosticsSystem : GameSystemBase
         => $"[RouteFilter.Stats] frames={value.Frames} targets={value.ActiveTargets} " +
            $"roadWatchedLanes={value.WatchedRoadEntryLanes} roadGates={value.WatchedRoadGates} " +
            $"roadEvaluations={value.RoadEvaluations} roadSafe={value.RoadSafe} roadUnsafe={value.RoadUnsafe} " +
-           $"roadUnknown={value.RoadUnknown} roadReroutes={value.RoadReroutesRequested} " +
+           $"roadUnknown={value.RoadUnknown} roadReroutes={value.RoadReroutesRequested} roadOriginsPrepared={value.RoadOriginsPrepared} " +
            $"roadLeases={value.RoadLeasesAcquired}/{value.RoadLeasesReleased}/{value.RoadLeasesReasserted} " +
            $"roadGraphMutations={value.RoadGraphMutations} roadRefusedBudget={value.RoadRefusedBudget} " +
            $"roadGrandfathered={value.RoadGrandfathered} roadConfirmedNoAlternative={value.RoadConfirmedNoAlternative} roadActiveLeases={value.ActiveRoadLeases} " +

@@ -32,6 +32,11 @@ internal static unsafe class RestrictionPathfindHook
 {
     private const string HarmonyId = "RouteFilter.QueryExclusion";
     private static World s_World;
+    private static RestrictionIndexSystem s_Index;
+    private static RestrictionPersistenceSystem s_Persistence;
+    private static RoadEnforcementCoordinator s_Road;
+    private static RailEnforcementBackend s_Rail;
+    private static SimulationSystem s_Simulation;
     private static MethodInfo s_Schedule;
     private static FieldInfo s_Workers;
     private static readonly Transaction[] s_Transactions = new Transaction[8];
@@ -102,13 +107,7 @@ internal static unsafe class RestrictionPathfindHook
                     {
                         if (Lanes[i] == Entity.Null) continue;
                         if (graph.GetEdge(GraphLanes[i], out var primary))
-                        {
-                            var alreadyOwned = false;
-                            for (var e = 0; e < count; e++) if (Edges[e].Equals(primary)) alreadyOwned = true;
-                            if (!alreadyOwned && graph.GetEdge(primary).m_Specification.m_Methods == 0) completeExclusion = false;
                             Exclude(ref graph, primary, ref count);
-                        }
-                        else completeExclusion = false;
                         if (graph.GetSecondaryEdge(GraphLanes[i], out var secondary)) Exclude(ref graph, secondary, ref count);
                     }
                 State[1] = count;
@@ -254,6 +253,7 @@ internal static unsafe class RestrictionPathfindHook
     {
         Available = false;
         s_World = world;
+        s_Index = null; s_Persistence = null; s_Road = null; s_Rail = null; s_Simulation = null;
         s_Schedule = typeof(PathfindQueueSystem).GetMethod("ScheduleModificationJob", BindingFlags.NonPublic | BindingFlags.Instance);
         if (s_Schedule == null || !s_Schedule.IsGenericMethodDefinition)
             throw new NotSupportedException("Native graph writer scheduler signature changed");
@@ -300,30 +300,33 @@ internal static unsafe class RestrictionPathfindHook
     {
         if (!Available) return Refused(owner, "QueryHookUnavailable");
         if (s_World == null || !s_World.IsCreated) return Refused(owner, "RuntimeWorldUnavailable");
-        if (!dependencies.IsCompleted) return Refused(owner, "NativeSetupDependencyStillPending");
-        var index = s_World.GetExistingSystemManaged<RestrictionIndexSystem>();
-        if (index == null) return Refused(owner, "RestrictionIndexMissing");
-        if (index.ActiveTargetCount == 0) return Refused(owner, "NoActiveRestrictionTargets");
         if (Mod.RestrictionsDirty) return Refused(owner, "RestrictionIndexDirty");
-        var persistence = s_World.GetExistingSystemManaged<RestrictionPersistenceSystem>();
-        if (persistence == null || !persistence.ConfigurationEditable) return Refused(owner, "configuration not editable");
         var manager = s_World.EntityManager;
-        if (!manager.Exists(owner) || manager.HasComponent<Deleted>(owner) || manager.HasComponent<Temp>(owner)) return Refused(owner, "owner invalid/deleted/temp");
+        if (owner == Entity.Null || !manager.Exists(owner)) return false;
         var isRail = manager.HasBuffer<TrainNavigationLane>(owner);
+        if (!isRail && !manager.HasComponent<CarCurrentLane>(owner)) return false;
+        if (manager.HasComponent<Deleted>(owner) || manager.HasComponent<Temp>(owner)) return Refused(owner, "owner invalid/deleted/temp");
+        if (!dependencies.IsCompleted) return Refused(owner, "NativeSetupDependencyStillPending");
+        var index = s_Index ??= s_World.GetExistingSystemManaged<RestrictionIndexSystem>();
+        if (index == null) return Refused(owner, "RestrictionIndexMissing");
+        if (!isRail && index.ActiveTargetCount == 0) return Refused(owner, "NoActiveRestrictionTargets");
+        var persistence = s_Persistence ??= s_World.GetExistingSystemManaged<RestrictionPersistenceSystem>();
+        if (persistence == null || !persistence.ConfigurationEditable) return Refused(owner, "configuration not editable");
         EnforcementAttempt attempt;
         if (isRail)
         {
+            var rail = s_Rail ??= s_World.GetExistingSystemManaged<RailEnforcementBackend>();
             if (Mod.Settings?.EnableRailEnforcement == false ||
-                s_World.GetExistingSystemManaged<RailEnforcementBackend>()?.TryGetRequest(owner, out attempt) != true) return Refused(owner, "rail disabled/no owned attempt");
+                rail?.TryGetRequest(owner, out attempt) != true) return Refused(owner, "rail disabled/no owned attempt");
         }
         else
         {
             if (Mod.Settings?.EnableRoadEnforcement == false) return Refused(owner, "RoadEnforcementDisabledInSettings");
-            var road = s_World.GetExistingSystemManaged<RoadEnforcementCoordinator>();
+            var road = s_Road ??= s_World.GetExistingSystemManaged<RoadEnforcementCoordinator>();
             if (road == null) return Refused(owner, "RoadCoordinatorMissing");
             if (!road.TryGetRequest(owner, out attempt, out var invariant)) return Refused(owner, invariant);
         }
-        var frame = s_World.GetExistingSystemManaged<SimulationSystem>().frameIndex;
+        var frame = (s_Simulation ??= s_World.GetExistingSystemManaged<SimulationSystem>()).frameIndex;
         if (attempt.RestrictionRevision != index.Revision || EnforcementPolicy.HasExpired(frame, attempt.AbsoluteDeadlineFrame) ||
             !manager.Exists(attempt.Target) || !manager.Exists(attempt.OwnedLane) ||
             manager.HasComponent<Deleted>(attempt.Target) || manager.HasComponent<Temp>(attempt.Target) ||
@@ -333,7 +336,7 @@ internal static unsafe class RestrictionPathfindHook
             controller.m_Controller != owner) return Refused(owner, "owner is noncanonical controller");
         if (!manager.TryGetComponent(owner, out PathOwner pathOwner) || !EnforcementPolicy.IsExpectedSetup(attempt, pathOwner.m_State) ||
             !manager.TryGetComponent(owner, out Game.Common.Target destination) || destination.m_Target != attempt.NativeDestination) return Refused(owner, "unexpected PathOwner setup state/destination changed");
-        var nextIndex = attempt.ViaLane2 != Entity.Null ? 2 : attempt.ViaLane == Entity.Null ? 0 : 1;
+        var nextIndex = EnforcementPolicy.NavigationGateIndex(attempt.ViaLane, attempt.ViaLane2, attempt.ViaLane3);
         if (isRail)
         {
             if (!manager.TryGetBuffer(owner, true, out DynamicBuffer<LayoutElement> layout) || layout.Length == 0 ||
@@ -353,7 +356,8 @@ internal static unsafe class RestrictionPathfindHook
             if (manager.TryGetBuffer(owner, true, out DynamicBuffer<CarNavigationLane> nav) &&
                 ((nav.Length > nextIndex && nav[nextIndex].m_Lane != attempt.OwnedLane) ||
                  (nextIndex > 0 && nav.Length > 0 && nav[0].m_Lane != attempt.ViaLane) ||
-                 (nextIndex == 2 && nav.Length > 1 && nav[1].m_Lane != attempt.ViaLane2))) return Refused(owner, "road immediate navigation changed");
+                 (nextIndex > 1 && nav.Length > 1 && nav[1].m_Lane != attempt.ViaLane2) ||
+                 (nextIndex > 2 && nav.Length > 2 && nav[2].m_Lane != attempt.ViaLane3))) return Refused(owner, "road immediate navigation changed");
         }
         // Admission can precede CompleteSetup by many frames. Recheck the live approach,
         // not the old candidate's distance. Too late or unknown means native grandfathering.
@@ -366,12 +370,12 @@ internal static unsafe class RestrictionPathfindHook
         // gate endpoint on the unchanged entry lane; validate live position and destination.
         var position = isRail ? manager.GetComponentData<TrainCurrentLane>(attempt.NavigationVehicle).m_Front.m_CurvePosition.y :
             manager.GetComponentData<CarCurrentLane>(owner).m_CurvePosition.x;
-        if (attempt.Forward ? position >= attempt.TraversalEnd : position <= attempt.TraversalEnd) return Refused(owner, "at/past admitted gate endpoint");
+        if (attempt.Forward ? position > attempt.TraversalEnd + 1e-4f : position < attempt.TraversalEnd - 1e-4f) return Refused(owner, "at/past admitted gate endpoint");
         var remaining = GateApproachDistance.Remaining(approachCurve, position, attempt.TraversalEnd);
         // This transaction edits only the graph seen by one query. Braking distance
         // is not a prerequisite; destructive result handling rechecks before-gate position.
         var required = 0f;
-        if (!math.isfinite(speed) || !math.isfinite(remaining) || !EnforcementPolicy.CanRunQueryBeforeGate(remaining))
+        if (!math.isfinite(speed) || !math.isfinite(remaining) || (isRail ? !EnforcementPolicy.CanRunQueryBeforeGate(remaining) : remaining < 0f))
             return Refused(owner, $"LiveApproachDistanceInvariant remaining={remaining:F2} required={required:F2} speed={speed:F2} position={position:F4} endpoint={attempt.TraversalEnd:F4}");
         RetireCompleted();
         if (frame - s_Window >= 64) { s_Window = frame; s_Admissions = 0; }
@@ -400,7 +404,20 @@ internal static unsafe class RestrictionPathfindHook
         for (var i = 0; i < count; i++) if (lanes[i] == attempt.OwnedLane) hasGate = true;
         if (!hasGate) { lanes.Dispose(); return Refused(owner, "imminent gate lane absent from exclusion set"); }
         var graphLanes = new NativeArray<Entity>(lanes.Length, Allocator.Persistent);
+        // Vanilla PathfindTargetSeeker starts a car query at the END of its Reserved /
+        // ClearedForPathfind navigation prefix, not at the car. Once that prefix reaches the gate
+        // connector (or the target), every route from the origin crosses the target even though
+        // a detour existed from where the car physically is. Such an empty result is never
+        // no-route proof; the exclusion query may still find a detour, otherwise native fallback.
         var exactNoRouteScope = true;
+        if (!isRail)
+        {
+            var onApproach = NativeOriginOnEntryLane(manager, action, attempt.GateEntryLane, out var originEvidence);
+            // A lane restriction can depend on reaching another lane before the fork.
+            // Exhaustion from the native committed lane does not prove removal is safe.
+            exactNoRouteScope = onApproach && !index.HasLaneSelection(attempt.Target);
+            if (owner == P0Diagnostics.Vehicle) P0Diagnostics.Record("NativeQueryOrigin", originEvidence);
+        }
         for (var i = 0; i < count; i++)
         {
             graphLanes[i] = lanes[i];
@@ -450,6 +467,26 @@ internal static unsafe class RestrictionPathfindHook
         s_Admissions++; Queries++;
         if (isRail) { RailQueries++; s_World.GetExistingSystemManaged<RailEnforcementBackend>().MarkIntercepted(owner); }
         else { RoadQueries++; s_World.GetExistingSystemManaged<RoadEnforcementCoordinator>().MarkIntercepted(owner); }
+        return true;
+    }
+
+    // O(start targets). The seeker only adds same-owner parallel lanes around the origin lane,
+    // so every target sharing the entry lane's owner means the origin is still before the gate.
+    private static bool NativeOriginOnEntryLane(EntityManager manager, PathfindAction action, Entity entryLane, out string evidence)
+    {
+        evidence = "NoStartTargets";
+        if (!manager.TryGetComponent(entryLane, out Game.Common.Owner entryOwner) || entryOwner.m_Owner == Entity.Null)
+        { evidence = "EntryLaneOwnerMissing"; return false; }
+        var starts = action.data.m_StartTargets;
+        if (!starts.IsCreated || starts.Length == 0) return false;
+        for (var i = 0; i < starts.Length; i++)
+        {
+            var lane = starts[i].m_Entity;
+            manager.TryGetComponent(lane, out Game.Common.Owner laneOwner);
+            if (!EnforcementPolicy.RoadOriginOnEntryGroup(entryLane, entryOwner.m_Owner, lane, laneOwner.m_Owner))
+            { evidence = $"CommittedPastEntryLane origin={lane} entry={entryLane}"; return false; }
+        }
+        evidence = $"OnEntryLaneGroup targets={starts.Length}";
         return true;
     }
 
@@ -548,7 +585,7 @@ internal static unsafe class RestrictionPathfindHook
                     {
                         1 => "ValidNativeEndpoints=false", 2 => "CompleteExclusion=false (required primary graph edge missing or already externally disabled)",
                         3 => "NativeQueryException", 4 => "OwnedGraphRestoreConflict", 5 => "AttemptCancelledDuringQuery",
-                        6 => "NoRouteScopeNotExact (two-way outbound edge)", 7 => "NativePathStillContainsExcludedTarget",
+                        6 => "NoRouteScopeNotExact (two-way outbound edge, or native origin committed past entry lane)", 7 => "NativePathStillContainsExcludedTarget",
                         8 => "NativeSearchNotExhausted (cost cutoff, skip/ignore path, error or empty traversal)",
                         9 => "OriginalGraphCounterfactualDidNotProveTargetCrossing", _ => "QueryProofNotCompleted"
                     });
@@ -582,6 +619,8 @@ internal static unsafe class RestrictionPathfindHook
                     {
                         transaction.Action.data.m_Result.Clear(); transaction.Action.data.m_Path.Clear();
                         transaction.Action.data.m_State = PathfindActionState.Pending;
+                        Applied += (uint)transaction.State[1];
+                        Restored += (uint)transaction.State[2]; Conflicts += (uint)transaction.State[3];
                         if (transaction.Rail) RailFallbacks++; else RoadFallbacks++;
                         Fallbacks++;
                         if (transaction.Owner == P0Diagnostics.Vehicle) P0Diagnostics.Record("PathResult", "terminal=Grandfathered; no-route receipt ownership/revision/lifecycle revalidation failed");

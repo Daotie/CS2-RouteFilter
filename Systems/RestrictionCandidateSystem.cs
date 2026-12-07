@@ -35,6 +35,7 @@ public sealed partial class RestrictionCandidateSystem : GameSystemBase
         public Entity NextLane;
         public Entity ViaLane;
         public Entity ViaLane2;
+        public Entity ViaLane3;
         public Entity Target;
         public RestrictionTopologyTargetType TargetType;
         public LaneTraversalDirection EntryDirection;
@@ -226,8 +227,13 @@ public sealed partial class RestrictionCandidateSystem : GameSystemBase
 
                     var gate = firstGate;
                     var iterator = firstIterator;
+                    var hasNavigation = NavigationLanes.TryGetBuffer(canonical, out var route);
                     do
                     {
+                        // Most gates on a watched lane lead elsewhere. Check the actual
+                        // route before repeating prefab/layout and entity lookups.
+                        if (canonical != TraceVehicle && physical != TraceVehicle && gate.Target != TraceTarget &&
+                            (!gate.EntryEnabled || !hasNavigation || !MatchesNavigationPrefix(gate, route))) continue;
                         ProcessGate(physical, canonical, laneObject, gate, ref counters);
                     } while (GatesByEntryLane.TryGetNextValue(out gate, ref iterator));
                 }
@@ -235,6 +241,15 @@ public sealed partial class RestrictionCandidateSystem : GameSystemBase
 
             counters.m_CandidatesMatched = Matches.Length;
             Counters[0] = counters;
+        }
+
+        private static bool MatchesNavigationPrefix(DirectedEntryGateRuntime gate, DynamicBuffer<CarNavigationLane> route)
+        {
+            var index = EnforcementPolicy.NavigationGateIndex(gate.ViaLane, gate.ViaLane2, gate.ViaLane3);
+            return route.Length > index && route[index].m_Lane == gate.NextLane &&
+                (index < 1 || route[0].m_Lane == gate.ViaLane) &&
+                (index < 2 || route[1].m_Lane == gate.ViaLane2) &&
+                (index < 3 || route[2].m_Lane == gate.ViaLane3);
         }
 
         private void ProcessGate(
@@ -344,6 +359,7 @@ public sealed partial class RestrictionCandidateSystem : GameSystemBase
                 m_NextLane = gate.NextLane,
                 m_ViaLane = gate.ViaLane,
                 m_ViaLane2 = gate.ViaLane2,
+                m_ViaLane3 = gate.ViaLane3,
                 m_Target = gate.Target,
                 m_RestrictedPrefab = matchedPrefab,
                 m_MatchedPrefab = matchedPrefab,
@@ -479,9 +495,10 @@ public sealed partial class RestrictionCandidateSystem : GameSystemBase
                 return false;
             }
 
-            var nextIndex = gate.ViaLane2 != Entity.Null ? 2 : gate.ViaLane == Entity.Null ? 0 : 1;
+            var nextIndex = EnforcementPolicy.NavigationGateIndex(gate.ViaLane, gate.ViaLane2, gate.ViaLane3);
             if (navigation.Length <= nextIndex || (nextIndex > 0 && navigation[0].m_Lane != gate.ViaLane) ||
-                (nextIndex == 2 && navigation[1].m_Lane != gate.ViaLane2))
+                (nextIndex > 1 && navigation[1].m_Lane != gate.ViaLane2) ||
+                (nextIndex > 2 && navigation[2].m_Lane != gate.ViaLane3))
             { reason = RejectedCandidateReason.ImmediateLaneMismatch; return false; }
             var next = navigation[nextIndex];
             observedNextLane = next.m_Lane;
@@ -831,6 +848,7 @@ public sealed partial class RestrictionCandidateSystem : GameSystemBase
 
         var uniqueLanes = new HashSet<Entity>();
         var gates = new List<DirectedEntryGateRuntime>();
+        var predecessors = new Dictionary<(Entity, LaneTraversalDirection), (Entity Lane, LaneTraversalDirection Direction)[]>();
         foreach (var pair in m_Index.TargetDirectedGates)
         {
             if (!m_Index.TryGetTargetType(pair.Key, out var targetType)) continue;
@@ -853,7 +871,7 @@ public sealed partial class RestrictionCandidateSystem : GameSystemBase
                     TargetEndpoint = gate.m_TargetEndpoint,
                     EntryEnabled = m_Index.EntryEnabled(gate)
                 });
-                AddUpstreamSegmentWatches(gate, targetType, uniqueLanes, gates);
+                if (m_Index.EntryEnabled(gate)) AddUpstreamWatches(gate, targetType, uniqueLanes, gates, predecessors);
             }
         }
 
@@ -877,13 +895,30 @@ public sealed partial class RestrictionCandidateSystem : GameSystemBase
         m_RuntimeRevision = m_Index.Revision;
     }
 
-    // At most two exact predecessors; never a city-wide vehicle/lane search.
+    // Nodes may look one extra lane back across short approaches.
     // Only rebuilt with topology. Navigation must advertise every intervening lane.
-    private void AddUpstreamSegmentWatches(DirectedEntryGate gate, RestrictionTopologyTargetType type,
-        HashSet<Entity> watched, List<DirectedEntryGateRuntime> gates)
+    private void AddUpstreamWatches(DirectedEntryGate gate, RestrictionTopologyTargetType type,
+        HashSet<Entity> watched, List<DirectedEntryGateRuntime> gates,
+        Dictionary<(Entity, LaneTraversalDirection), (Entity Lane, LaneTraversalDirection Direction)[]> predecessors)
     {
+        (Entity Lane, LaneTraversalDirection Direction)[] Previous(Entity lane, LaneTraversalDirection direction)
+        {
+            var key = (lane, direction);
+            if (!predecessors.TryGetValue(key, out var cached))
+            {
+                var exact = new List<(Entity, LaneTraversalDirection)>();
+                foreach (var candidate in UpstreamRoadLanes(lane, direction))
+                {
+                    exact.Add(candidate);
+                    if (exact.Count == 64) break;
+                }
+                predecessors[key] = cached = exact.ToArray();
+            }
+            return cached;
+        }
         var budget = 64;
-        foreach (var first in UpstreamRoadLanes(gate.m_EntryLane, gate.m_EntryDirection))
+        var additionalNodeBudget = 8;
+        foreach (var first in Previous(gate.m_EntryLane, gate.m_EntryDirection))
         {
             if (--budget < 0) break;
             if (first.Lane == gate.m_NextLane) continue;
@@ -892,7 +927,7 @@ public sealed partial class RestrictionCandidateSystem : GameSystemBase
                 NextLane = gate.m_NextLane, Target = gate.m_Target, TargetType = type,
                 EntryDirection = first.Direction, NextDirection = gate.m_NextDirection, TargetEndpoint = gate.m_TargetEndpoint,
                 EntryEnabled = m_Index.EntryEnabled(gate) });
-            foreach (var second in UpstreamRoadLanes(first.Lane, first.Direction))
+            foreach (var second in Previous(first.Lane, first.Direction))
             {
                 if (--budget < 0) break;
                 if (second.Lane == gate.m_EntryLane || second.Lane == gate.m_NextLane) continue;
@@ -900,10 +935,30 @@ public sealed partial class RestrictionCandidateSystem : GameSystemBase
                 gates.Add(new DirectedEntryGateRuntime { EntryLane = second.Lane, ViaLane = first.Lane, ViaLane2 = gate.m_EntryLane,
                     NextLane = gate.m_NextLane, Target = gate.m_Target, TargetType = type,
                     EntryDirection = second.Direction, NextDirection = gate.m_NextDirection, TargetEndpoint = gate.m_TargetEndpoint,
-                    EntryEnabled = m_Index.EntryEnabled(gate) });
+                    EntryEnabled = true });
+
+                if (type != RestrictionTopologyTargetType.Node || additionalNodeBudget <= 0 ||
+                    !WithinNodeLookahead(second.Lane, first.Lane, gate.m_EntryLane)) continue;
+                foreach (var third in Previous(second.Lane, second.Direction))
+                {
+                    if (--additionalNodeBudget < 0) break;
+                    if (third.Lane == gate.m_EntryLane || third.Lane == gate.m_NextLane ||
+                        third.Lane == first.Lane || third.Lane == second.Lane) continue;
+                    watched.Add(third.Lane);
+                    gates.Add(new DirectedEntryGateRuntime { EntryLane = third.Lane, ViaLane = second.Lane,
+                        ViaLane2 = first.Lane, ViaLane3 = gate.m_EntryLane, NextLane = gate.m_NextLane,
+                        Target = gate.m_Target, TargetType = type, EntryDirection = third.Direction,
+                        NextDirection = gate.m_NextDirection, TargetEndpoint = gate.m_TargetEndpoint, EntryEnabled = true });
+                }
             }
         }
     }
+
+    private bool WithinNodeLookahead(Entity first, Entity second, Entity third) =>
+        EntityManager.TryGetComponent(first, out Curve a) && a.m_Length > 0 &&
+        EntityManager.TryGetComponent(second, out Curve b) && b.m_Length > 0 &&
+        EntityManager.TryGetComponent(third, out Curve c) && c.m_Length > 0 &&
+        a.m_Length + b.m_Length + c.m_Length <= 240f;
 
     private IEnumerable<(Entity Lane, LaneTraversalDirection Direction)> UpstreamRoadLanes(Entity connectorEntity, LaneTraversalDirection direction)
     {
@@ -911,14 +966,24 @@ public sealed partial class RestrictionCandidateSystem : GameSystemBase
             !EntityManager.TryGetComponent(connectorEntity, out Owner owner)) yield break;
         var start = direction == LaneTraversalDirection.Forward ? connector.m_StartNode : connector.m_EndNode;
         var node = owner.m_Owner;
-        var owners = new List<Entity>(8);
+        var owners = new List<Entity>(16);
         if (EntityManager.TryGetComponent(node, out Game.Net.Edge edge))
         {
-            node = direction == LaneTraversalDirection.Forward ? edge.m_Start : edge.m_End;
-            owners.Add(node); // Node connectors precede an edge lane.
+            if (edge.m_Start != Entity.Null)
+            {
+                owners.Add(edge.m_Start);
+                if (EntityManager.TryGetBuffer(edge.m_Start, true, out DynamicBuffer<ConnectedEdge> startEdges))
+                    foreach (var connected in startEdges) if (connected.m_Edge != owner.m_Owner && !owners.Contains(connected.m_Edge)) owners.Add(connected.m_Edge);
+            }
+            if (edge.m_End != Entity.Null && edge.m_End != edge.m_Start)
+            {
+                owners.Add(edge.m_End);
+                if (EntityManager.TryGetBuffer(edge.m_End, true, out DynamicBuffer<ConnectedEdge> endEdges))
+                    foreach (var connected in endEdges) if (connected.m_Edge != owner.m_Owner && !owners.Contains(connected.m_Edge)) owners.Add(connected.m_Edge);
+            }
         }
-        if (EntityManager.TryGetBuffer(node, true, out DynamicBuffer<ConnectedEdge> edges))
-            foreach (var connected in edges) if (connected.m_Edge != owner.m_Owner) owners.Add(connected.m_Edge);
+        else if (EntityManager.TryGetBuffer(node, true, out DynamicBuffer<ConnectedEdge> edges))
+            foreach (var connected in edges) if (connected.m_Edge != owner.m_Owner && !owners.Contains(connected.m_Edge)) owners.Add(connected.m_Edge);
         foreach (var candidateOwner in owners)
         {
             if (!EntityManager.TryGetBuffer(candidateOwner, true, out DynamicBuffer<Game.Net.SubLane> lanes)) continue;

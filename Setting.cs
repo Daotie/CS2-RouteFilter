@@ -89,7 +89,7 @@ public sealed class Setting : ModSetting
     public override void SetDefaults()
     {
         EnableRestrictionBadges = false;
-        ShowRoadRestrictionSigns = true;
+        ShowRoadRestrictionSigns = false;
         CustomRoadSignPrefab = string.Empty;
         RoadSignPrefabMode = "AUTO";
         SignageProfile = "AUTO";
@@ -257,11 +257,12 @@ internal abstract class LocaleBase : IDictionarySource
             ["RouteFilter.UI.Empty"] = Chinese ? "没有匹配的车辆资产" : "No matching vehicle assets",
             ["RouteFilter.UI.ForbiddenTitle"] = Chinese ? "禁行资产" : "Forbidden assets",
             ["RouteFilter.UI.ForbiddenHint"] = Chinese ? "已选资产将被禁止通行" : "Selected assets are forbidden",
-            ["RouteFilter.UI.EntryDirections"] = Chinese ? "限制入口" : "Restricted entries",
-            ["RouteFilter.UI.AllEntries"] = Chinese ? "全部入口" : "All entries",
-            ["RouteFilter.UI.EntryDirectionsUnavailable"] = Chinese ? "全部入口（不可分组）" : "All entries (unavailable)",
-            ["RouteFilter.UI.EntryDirectionsHint"] = Chinese ? "点击道路上的控制条切换禁行入口，然后应用。亮色表示禁行，暗色表示允许。" : "Click approach bars on the road, then Apply. Bright bars restrict entry; muted bars allow it.",
-            ["RouteFilter.UI.EntryDirectionsUnsupported"] = Chinese ? "入口无法可靠区分；保持全部入口禁行。" : "Entries cannot be separated reliably; all-entry restrictions remain active.",
+            ["RouteFilter.UI.EntryDirections"] = Chinese ? "入口车道" : "Entry lanes",
+            ["RouteFilter.UI.AllEntries"] = Chinese ? "全部入口车道" : "All entry lanes",
+            ["RouteFilter.UI.EntryDirectionsUnavailable"] = Chinese ? "无法单独选择" : "Individual selection unavailable",
+            ["RouteFilter.UI.EntryDirectionsHint"] = Chinese ? "点击车道上的控制条，再点应用。亮色为禁行，暗色为允许。共用寻路连接的车道会合并选择。" : "Click a lane bar, then Apply. Bright bars restrict entry. Dim bars allow entry. Lanes sharing a pathfinding connection are selected together.",
+            ["RouteFilter.UI.EntryDirectionsUnsupported"] = Chinese ? "当前道路无法可靠区分入口车道。" : "Entry lanes cannot be reliably separated on this road.",
+            ["RouteFilter.UI.EntryLaneMapHint"] = Chinese ? "点击路面上的车道横条，再点应用。" : "Click a lane bar on the road, then Apply.",
             ["RouteFilter.UI.ForbiddenCount"] = Chinese ? "项禁行" : "forbidden",
             ["RouteFilter.UI.RoadAssets"] = Chinese ? "道路车辆" : "Road vehicles",
             ["RouteFilter.UI.RailAssets"] = Chinese ? "轨道车辆" : "Rail vehicles",

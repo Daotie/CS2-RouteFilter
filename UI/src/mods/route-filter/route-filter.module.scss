@@ -192,6 +192,7 @@ $rfDanger: #e07b73;
   button { padding: 4rem 8rem; }
 }
 
+.directionHint { padding: 0 12rem 3rem; font-size: 10rem; color: $rfMuted; }
 .libraryToolbar { display: flex; flex: 0 0 auto; padding: 0 14rem 4rem; font-size: 11rem; }
 .libraryToolbar button { padding: 3rem 6rem; color: $rfText; }
 .favoriteButton { opacity: 1; color: $rfMuted; }

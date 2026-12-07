@@ -74,15 +74,22 @@ public sealed partial class RestrictionToolSystem
         var valid = groups.Count > 0;
         var identities = new HashSet<RestrictionEntryIdentity>();
         foreach (var group in groups) { valid &= group.CustomSupported; identities.Add(group.Identity); }
-        if (m_PendingEntries != null) foreach (var entry in m_PendingEntries) valid &= identities.Contains(entry);
+        if (m_PendingEntries != null)
+        {
+            var approaches = new HashSet<RestrictionEntryIdentity>();
+            foreach (var id in identities) approaches.Add(id.WholeApproach());
+            foreach (var entry in m_PendingEntries) valid &= entry.HasLane ? identities.Contains(entry) : approaches.Contains(entry);
+        }
         foreach (var group in groups)
         {
             if (!index.TryGetApproachGeometry(group, out var start, out var end)) { valid = false; continue; }
             m_EntryBars.Add(new ApproachBar { Identity = group.Identity, Start = start, End = end,
-                Enabled = m_PendingEntries == null || m_PendingEntries.Contains(group.Identity) });
+                Enabled = EntrySelected(group.Identity) });
         }
         EntryDirectionsSupported = valid;
-        var diagnostic = $"target={SelectedTarget} groups={groups.Count} bars={m_EntryBars.Count} supported={valid} revision={index.Revision} geometry={m_EditorGeometryStamp} force={force}";
+        var individualLanes = 0;
+        foreach (var group in groups) if (group.Identity.HasLane) individualLanes++;
+        var diagnostic = $"target={SelectedTarget} groups={groups.Count} individualLanes={individualLanes} bars={m_EntryBars.Count} supported={valid} revision={index.Revision} geometry={m_EditorGeometryStamp} force={force}";
         if (diagnostic != m_LastEditorDiagnostic) { m_LastEditorDiagnostic = diagnostic; Mod.Log.Info("[RouteFilter.EntryEditor] " + diagnostic); }
         UpdateEntryBarStates();
     }
@@ -98,7 +105,7 @@ public sealed partial class RestrictionToolSystem
         for (var i = 0; i < m_EntryBars.Count; i++)
         {
             var bar = m_EntryBars[i];
-            bar.Enabled = !EntryDirectionsSupported || m_PendingEntries == null || m_PendingEntries.Contains(bar.Identity);
+            bar.Enabled = EntrySelected(bar.Identity);
             if (bar.Enabled) EnabledEntryDirectionCount++;
             m_EntryBars[i] = bar;
         }
@@ -106,14 +113,17 @@ public sealed partial class RestrictionToolSystem
 
     private RestrictionEntryIdentity[] PendingEntries()
     {
-        if (!EntryDirectionsSupported || m_PendingEntries == null) return null;
+        if (m_PendingEntries == null || (EntryDirectionsSupported && EnabledEntryDirectionCount == EntryDirectionCount)) return null;
         var entries = new RestrictionEntryIdentity[m_PendingEntries.Count]; m_PendingEntries.CopyTo(entries); return entries;
     }
+
+    private bool EntrySelected(RestrictionEntryIdentity identity) =>
+        m_PendingEntries == null || m_PendingEntries.Contains(identity) || m_PendingEntries.Contains(identity.WholeApproach());
 
     private bool TryToggleEntry(float3 hit)
     {
         if (!EntryDirectionsSupported || !World.GetOrCreateSystemManaged<RestrictionPersistenceSystem>().ConfigurationEditable) return false;
-        var selected = -1; var nearest = 9f;
+        var selected = -1; var nearest = 2.25f;
         for (var i = 0; i < m_EntryBars.Count; i++)
         {
             var bar = m_EntryBars[i]; var delta = bar.End.xz - bar.Start.xz;
@@ -123,11 +133,10 @@ public sealed partial class RestrictionToolSystem
             if (math.abs(hit.y - point.y) < 4f && distance < nearest) { nearest = distance; selected = i; }
         }
         if (selected < 0) return false;
-        if (m_PendingEntries == null)
-        {
-            m_PendingEntries = new HashSet<RestrictionEntryIdentity>();
-            foreach (var bar in m_EntryBars) m_PendingEntries.Add(bar.Identity);
-        }
+        // Expand legacy approach selections before toggling an individual lane.
+        var selectedEntries = new HashSet<RestrictionEntryIdentity>();
+        foreach (var bar in m_EntryBars) if (EntrySelected(bar.Identity)) selectedEntries.Add(bar.Identity);
+        m_PendingEntries = selectedEntries;
         var identity = m_EntryBars[selected].Identity;
         if (!m_PendingEntries.Remove(identity)) m_PendingEntries.Add(identity);
         UpdateEntryBarStates(); return true;

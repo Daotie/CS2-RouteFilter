@@ -427,6 +427,14 @@ Section("directional entry persistence and stable endpoint identity");
         "runtime endpoint ordering cannot flip entry identity");
     Check(new HashSet<RestrictionEntryIdentity> { entryA }.Contains(reversed), "normalized identity supports hashed lookup");
     Check(!new HashSet<RestrictionEntryIdentity> { entryA }.Contains(entryB), "disabled opposite endpoint remains distinct");
+    var laneA = entryA; laneA.HasLane = true; laneA.LaneMidpoint = new RestrictionAnchor(12800, 0, 125);
+    var laneB = laneA; laneB.LaneMidpoint.Z += 768;
+    Check(laneA.MatchesSelection(entryA) && laneB.MatchesSelection(entryA), "legacy whole approach selects both incoming lanes");
+    Check(laneA.MatchesSelection(laneA) && !laneB.MatchesSelection(laneA) &&
+        !entryB.MatchesSelection(laneA), "lane-specific rule does not select neighboring or opposite lanes");
+    var reverseLane = laneA; reverseLane.Connection = reversed.Connection;
+    Check(reverseLane.Equals(laneA) && new HashSet<RestrictionEntryIdentity> { laneA }.Contains(reverseLane),
+        "reversing road geometry representation does not lose the lane rule");
     var replacement = entryA; replacement.RoadPrefab = "DifferentRoad";
     Check(!entryA.Equals(replacement), "replaced road prefab cannot inherit entry intent");
     replacement = entryA; replacement.CurveMidpoint.Z++;
@@ -437,7 +445,7 @@ Section("directional entry persistence and stable endpoint identity");
     Check(!replacement.IsValid, "coincident ambiguous endpoints rejected");
 
     foreach (var kind in new byte[] { 0, 1 })
-    foreach (var entries in new RestrictionEntryIdentity[][] { null, Array.Empty<RestrictionEntryIdentity>(), new[] { entryA }, new[] { entryB }, new[] { entryA, entryB } })
+    foreach (var entries in new RestrictionEntryIdentity[][] { null, Array.Empty<RestrictionEntryIdentity>(), new[] { entryA }, new[] { entryB }, new[] { entryA, entryB }, new[] { laneA }, new[] { laneB, entryB } })
     {
         var data = RouteFilterSaveData.CreateEmpty(); data.PrefabNames.Add("Truck01");
         var target = road; target.Kind = kind;
@@ -448,6 +456,8 @@ Section("directional entry persistence and stable endpoint identity");
         var actual = decoded.Data.Restrictions[0].EnabledEntries;
         Check(entries == null ? actual == null : actual != null && actual.SequenceEqual(entries),
             $"kind {kind} preserves all/none/subset distinction");
+        Check(decoded.Data.Schema == (entries?.Any(e => e.HasLane) == true ? 6 : 5),
+            $"kind {kind} uses the legacy format until a lane is selected");
     }
 
     // Encode the actual pre-feature record layout rather than relabeling a schema-5 body.

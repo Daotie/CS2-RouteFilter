@@ -92,12 +92,17 @@ export const RouteFilterPanel = (props: Props) => {
       <PanelHeader onTools={() => openUtility(utilityPopup === "Tools" ? "" : "Tools")} toolsLabel={tr("RouteFilter.UI.Tools","Tools")} title={props.labels.title} version={mod.version} buildId={props.buildId} closeLabel={props.labels.close} onClose={props.onClose} />
       {!props.configurationEditable && <div className={styles.resetStatus} role="status">{tr("RouteFilter.UI.PersistenceLocked", "Save data is incompatible or damaged. Editing is locked; Reset removes RouteFilter configuration.")}</div>}
       <TargetSelector mode={props.targetMode} nodeLabel={props.labels.node} segmentLabel={props.labels.segment} status={props.labels.targetStatus} targetReady={targetReady} onModeChange={props.onTargetModeChange} />
-      {props.showEntryDirections &&         <div className={styles.directionSummary}>
-          <span>{tr("RouteFilter.UI.EntryDirections", "Restricted entries")} {props.entriesSupported ? `${props.enabledEntryCount} / ${props.entryCount}` : tr("RouteFilter.UI.EntryDirectionsUnavailable", "All entries (unavailable)")}</span>
+      {props.showEntryDirections && <div>
+        <div className={styles.directionSummary}>
+          <Tooltip tooltip={tr("RouteFilter.UI.EntryDirectionsHint", "Click a lane bar, then Apply. Lanes sharing a pathfinding connection are selected together.")}>
+            <span>{tr("RouteFilter.UI.EntryDirections", "Entry lanes")} {props.entriesSupported ? `${props.enabledEntryCount} / ${props.entryCount}` : tr("RouteFilter.UI.EntryDirectionsUnavailable", "Individual selection unavailable")}</span>
+          </Tooltip>
           <Button variant="flat" disabled={!props.configurationEditable} onSelect={() => trigger(mod.id, "allEntryDirections")}>
-            {tr("RouteFilter.UI.AllEntries", "All entries")}
+            {tr("RouteFilter.UI.AllEntries", "All entry lanes")}
           </Button>
         </div>
+        {props.entriesSupported && <div className={styles.directionHint}>{tr("RouteFilter.UI.EntryLaneMapHint", "Click a lane bar on the road, then Apply.")}</div>}
+      </div>
       }
       {feedback && <div className={styles.workflowStatus} role="status">{tr(`RouteFilter.UI.Feedback.${feedback.split("|")[0]}`,feedback.split("|")[0]).replace("{count}",feedback.split("|")[1]??"0")}</div>}
       <div className={styles.listHeading}>

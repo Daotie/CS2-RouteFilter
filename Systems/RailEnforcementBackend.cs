@@ -377,12 +377,20 @@ public sealed partial class RailEnforcementBackend : GameSystemBase
     private NativeParallelHashMap<Entity, int> m_ByVehicle;
     private NativeArray<uint> m_EnforcementCounters;
     private NativeArray<ulong> m_Generations;
+    private readonly uint[] m_LastCompletedCounters = new uint[21];
     private int m_LastLaneObjectsScanned;
     public int LastCandidateCount { get; private set; }
     private JobHandle m_Work;
     private JobHandle m_DetectHandle;
     private bool m_DetectPending;
+    private bool m_MayHaveRequests;
     private int m_RuntimeRevision = -1;
+
+    private void SyncCounters()
+    {
+        for (var i = 0; i < m_EnforcementCounters.Length; i++) m_LastCompletedCounters[i] = m_EnforcementCounters[i];
+        ActiveAttempts = m_Attempts.Length;
+    }
 
     private readonly HashSet<Entity> m_LaneSet = new();
     private readonly List<Entity> m_InternalTraversals = new();
@@ -447,7 +455,8 @@ public sealed partial class RailEnforcementBackend : GameSystemBase
 
         if (!m_Work.IsCompleted) return;
         m_Work.Complete();
-        ActiveAttempts = m_Attempts.Length;
+        SyncCounters();
+        m_MayHaveRequests = ActiveAttempts > 0;
 
         if (!EnforcementEnabled || !RestrictionPathfindHook.Available || Mod.Settings?.EnableRailEnforcement == false ||
             !World.GetOrCreateSystemManaged<RestrictionPersistenceSystem>().ConfigurationEditable || Mod.RestrictionsDirty)
@@ -530,6 +539,7 @@ public sealed partial class RailEnforcementBackend : GameSystemBase
             Attempts = m_Attempts, ByVehicle = m_ByVehicle, Counters = m_EnforcementCounters, Generations = m_Generations,
             Frame = m_Simulation.frameIndex, Revision = m_RuntimeRevision, Latency = ExpectedLatencySeconds,
             Margin = UncertaintyMargin }.Schedule(m_DetectHandle);
+        m_MayHaveRequests = true;
         Dependency = m_Work;
     }
 
@@ -552,7 +562,7 @@ public sealed partial class RailEnforcementBackend : GameSystemBase
             if (!EnforcementPolicy.OwnsRequest(a, owner.m_State, owner.m_ElementIndex)) continue;
             owner.m_State = a.OriginalPathState; EntityManager.SetComponentData(a.Vehicle, owner);
         }
-        m_Attempts.Clear(); m_ByVehicle.Clear(); ActiveAttempts = 0;
+        m_Attempts.Clear(); m_ByVehicle.Clear(); ActiveAttempts = 0; m_MayHaveRequests = false;
     }
 
     public void ResetRuntimeState()
@@ -573,22 +583,23 @@ public sealed partial class RailEnforcementBackend : GameSystemBase
         for (var i = 0; i < m_WorkCounters.Length; i++) m_WorkCounters[i] = 0;
         m_LastLaneObjectsScanned = 0;
         LastCandidateCount = 0;
-        for (var i = 0; i < m_EnforcementCounters.Length; i++) m_EnforcementCounters[i] = 0;
+        for (var i = 0; i < m_EnforcementCounters.Length; i++) { m_EnforcementCounters[i] = 0; m_LastCompletedCounters[i] = 0; }
     }
 
     public void CopyCounters(NativeArray<uint> destination)
     {
         if (!destination.IsCreated) return;
-        if (!m_Work.IsCompleted) return;
-        m_Work.Complete();
-        for (var i = 0; i < math.min(destination.Length, m_EnforcementCounters.Length); i++) destination[i] = m_EnforcementCounters[i];
+        if (m_Work.IsCompleted) { m_Work.Complete(); SyncCounters(); }
+        for (var i = 0; i < math.min(destination.Length, m_LastCompletedCounters.Length); i++) destination[i] = m_LastCompletedCounters[i];
     }
 
     internal bool TryGetRequest(Entity vehicle, out EnforcementAttempt attempt)
     {
         attempt = default;
-        if (!m_Work.IsCompleted) return false;
+        if (!m_MayHaveRequests && m_Work.IsCompleted && ActiveAttempts == 0) return false;
         m_Work.Complete();
+        SyncCounters();
+        m_MayHaveRequests = ActiveAttempts > 0;
         if (!m_ByVehicle.TryGetValue(vehicle, out var index)) return false;
         attempt = m_Attempts[index]; return attempt.State == EnforcementAttemptState.Requested && !attempt.QueryIntercepted;
     }
@@ -621,8 +632,8 @@ public sealed partial class RailEnforcementBackend : GameSystemBase
     internal bool ConsumeOwnedResult(in EnforcementAttempt captured, RoadQueryOutcome outcome, out RoadQueryOutcome accepted)
     {
         accepted = RoadQueryOutcome.EnforcementUncertain;
-        if (!m_Work.IsCompleted) return false;
         m_Work.Complete();
+        SyncCounters();
         if (!m_ByVehicle.TryGetValue(captured.Vehicle, out var i)) return true;
         var live = m_Attempts[i];
         if (!EnforcementPolicy.OwnsRailReceipt(live, captured))
@@ -656,11 +667,16 @@ public sealed partial class RailEnforcementBackend : GameSystemBase
                     VehicleUtils.DeleteVehicle(commands, live.Vehicle, members);
                 }
                 m_EnforcementCounters[20]++;
+                m_LastCompletedCounters[20] = m_EnforcementCounters[20];
             }
         }
         accepted = valid ? outcome : RoadQueryOutcome.EnforcementUncertain;
-        live.State = accepted == RoadQueryOutcome.AlternativePathFound ? EnforcementAttemptState.Rerouted :
-            accepted == RoadQueryOutcome.ConfirmedNoAlternative ? EnforcementAttemptState.ConfirmedNoAlternative : EnforcementAttemptState.Grandfathered;
+        if (accepted == RoadQueryOutcome.AlternativePathFound)
+        { live.State = EnforcementAttemptState.Rerouted; m_EnforcementCounters[7]++; m_LastCompletedCounters[7] = m_EnforcementCounters[7]; }
+        else if (accepted == RoadQueryOutcome.ConfirmedNoAlternative)
+            live.State = EnforcementAttemptState.ConfirmedNoAlternative;
+        else
+        { live.State = EnforcementAttemptState.Grandfathered; m_EnforcementCounters[8]++; m_EnforcementCounters[19]++; m_LastCompletedCounters[8] = m_EnforcementCounters[8]; m_LastCompletedCounters[19] = m_EnforcementCounters[19]; }
         m_Attempts[i] = live;
         if (accepted != RoadQueryOutcome.EnforcementUncertain) P0Diagnostics.OwnedResult(live.Vehicle, accepted, live.Generation);
         else P0Diagnostics.Grandfather(live.Vehicle, $"RailReceiptRejectedOrQueryUncertain generation={live.Generation} revision={live.RestrictionRevision} currentRevision={m_Index.Revision} deadline={live.AbsoluteDeadlineFrame} frame={m_Simulation.frameIndex} queryOutcome={outcome}");
@@ -732,7 +748,8 @@ public sealed partial class RailEnforcementBackend : GameSystemBase
         if (!m_PrefabTargets.TryGetValue(target, out var prefabs))
             m_PrefabTargets[target] = prefabs = new HashSet<Entity>();
         for (var i = 0; i < assets.Length; i++)
-            if (assets[i].m_Prefab != Entity.Null) prefabs.Add(assets[i].m_Prefab);
+            if (assets[i].m_Prefab != Entity.Null && EntityManager.HasComponent<TrainData>(assets[i].m_Prefab))
+                prefabs.Add(assets[i].m_Prefab);
         if (prefabs.Count == 0) return;
 
         m_InternalTraversals.Clear();
